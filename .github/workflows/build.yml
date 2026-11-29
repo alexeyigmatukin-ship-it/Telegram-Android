@@ -101,7 +101,7 @@ jobs:
               print(f"[v12][WHISPER] Model already present at {model_path} ({os.path.getsize(model_path)} bytes)")
           EOF
 
-      - name: Apply Stealth, Anti-Delete v12, Secret Media, Async Local RU Whisper, Local Premium & Ghost Mode
+      - name: Apply Stealth, Anti-Delete v12 (Fixed), Secret Media, Async Local RU Whisper, Local Premium & Ghost Mode
         env:
           RAW_API_ID: ${{ secrets.TG_API_ID }}
           RAW_API_HASH: ${{ secrets.TG_API_HASH }}
@@ -237,7 +237,7 @@ jobs:
           new_pkg = os.environ.get("NEW_PKG", "com.alexey.notesclient").strip()
           new_name = os.environ.get("NEW_NAME", "Notes").strip()
 
-          diag("DIAG", f"Workflow version: v12 | target pkg={new_pkg} | name={new_name}")
+          diag("DIAG", f"Workflow version: v12-fixed | target pkg={new_pkg} | name={new_name}")
           diag("DIAG", f"Exists TMessagesProj={os.path.isdir('TMessagesProj')} | TMessagesProj_App={os.path.isdir('TMessagesProj_App')}")
 
           # 0. Maven Central Mirror fallback to avoid HTTP 429
@@ -1688,13 +1688,37 @@ jobs:
               "      return false;",
               "    }",
               "  }",
+              "  public static void transcribeAudioOrRound(Activity activity, long dialogId, String mediaPath, boolean isRoundVideo) {",
+              "    if (activity == null || CustomConfig.isStockMode(dialogId) || TextUtils.isEmpty(mediaPath)) return;",
+              "    new Thread(new Runnable() {",
+              "      @Override public void run() {",
+              "        final File prepared = decodeMediaToMono16kWav(mediaPath);",
+              "        final File target = (prepared != null && prepared.exists()) ? prepared : new File(mediaPath);",
+              "        new Handler(Looper.getMainLooper()).post(new Runnable() {",
+              "          @Override public void run() {",
+              "            try {",
+              "              Context ctx = activity.getApplicationContext();",
+              "              Uri uri = FileProvider.getUriForFile(ctx, ctx.getPackageName() + \".provider\", target);",
+              "              Intent send = new Intent(Intent.ACTION_SEND);",
+              "              send.setType(\"audio/wav\");",
+              "              send.putExtra(Intent.EXTRA_STREAM, uri);",
+              "              send.putExtra(\"language\", \"ru\");",
+              "              send.putExtra(\"whisper_model\", MODEL_ASSET_PATH);",
+              "              send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);",
+              "              activity.startActivity(Intent.createChooser(send, \"Расшифровать (RU)\"));",
+              "            } catch (Throwable ignored) {}",
+              "          }",
+              "        });",
+              "      }",
+              "    }).start();",
+              "  }",
               "}"
           ]
           with open(f"{h_dir}/LocalWhisperHelper.java", "w", encoding="utf-8") as f:
               f.write("\n".join(whisper_lines) + "\n")
           diag("WHISPER", f"Wrote {h_dir}/LocalWhisperHelper.java ({len(whisper_lines)} lines)")
 
-          # 9. Anti-Delete v12 (3-Layer: Incoming TL Updates + MessagesController + MessagesStorage + ChatActivity UI)
+          # 9. Patch MessagesController, MessagesStorage, ConnectionsManager, SecretMediaViewer, ChatActivity, TranscribeButton & UserConfig
           def build_delete_guard(sig, marker):
               params = parse_java_params(sig)
               did_expr = "0L"
@@ -1754,43 +1778,32 @@ jobs:
                   build_delete_guard,
                   "NOTES_DEL_GUARD"
               )
-              # Intercept incoming TL_updateDeleteMessages and TL_updateDeleteChannelMessages before deletion propagates
-              mc_upd1 = """        // NOTES_TL_DEL_MSGS
-                  try {
-                      if (update instanceof org.telegram.tgnet.TLRPC.TL_updateDeleteMessages) {
-                          org.telegram.tgnet.TLRPC.TL_updateDeleteMessages udm = (org.telegram.tgnet.TLRPC.TL_updateDeleteMessages) update;
-                          if (udm.messages != null && !udm.messages.isEmpty() && org.telegram.messenger.CustomConfig.filterAndRecordDeletedList(0L, udm.messages)) {
-                              return;
-                          }
-                      } else if (update instanceof org.telegram.tgnet.TLRPC.TL_updateDeleteChannelMessages) {
-                          org.telegram.tgnet.TLRPC.TL_updateDeleteChannelMessages udcm = (org.telegram.tgnet.TLRPC.TL_updateDeleteChannelMessages) update;
-                          long chDid = -udcm.channel_id;
-                          if (udcm.messages != null && !udcm.messages.isEmpty() && org.telegram.messenger.CustomConfig.filterAndRecordDeletedList(chDid, udcm.messages)) {
-                              return;
-                          }
-                      }
-                  } catch (Throwable ignored) {}"""
-              mc, c_upd_proc = inject_at_all_methods_start(
-                  mc,
-                  r'(?:public|private|protected)\s+(?:void|boolean)\s+processUpdateArray\s*\([^)]*\)',
-                  lambda sig, mk: mc_upd1.replace("NOTES_TL_DEL_MSGS", mk),
-                  "NOTES_TL_DEL_PROC"
-              )
-              mc_direct_del_updates = re.subn(
-                  r'(if\s*\(\s*update\s+instanceof\s+TLRPC\.TL_updateDeleteMessages\s*\)\s*\{)',
-                  r'\1\n                try { org.telegram.tgnet.TLRPC.TL_updateDeleteMessages _udm = (org.telegram.tgnet.TLRPC.TL_updateDeleteMessages) update; if (_udm.messages != null && org.telegram.messenger.CustomConfig.filterAndRecordDeletedList(0L, _udm.messages)) continue; } catch (Throwable ignored) {}',
-                  mc
-              )
-              mc = mc_direct_del_updates[0]
-              c_upd_inline1 = mc_direct_del_updates[1]
 
-              mc_direct_ch_updates = re.subn(
-                  r'(if\s*\(\s*update\s+instanceof\s+TLRPC\.TL_updateDeleteChannelMessages\s*\)\s*\{)',
-                  r'\1\n                try { org.telegram.tgnet.TLRPC.TL_updateDeleteChannelMessages _udcm = (org.telegram.tgnet.TLRPC.TL_updateDeleteChannelMessages) update; if (_udcm.messages != null && org.telegram.messenger.CustomConfig.filterAndRecordDeletedList(-_udcm.channel_id, _udcm.messages)) continue; } catch (Throwable ignored) {}',
+              # Safe update-level delete interception (only when typed local variable already exists in scope, never emits bare return in non-void methods)
+              c_upd_del = 0
+              def repl_del_msg_var(m):
+                  nonlocal c_upd_del
+                  c_upd_del += 1
+                  vname = m.group(2)
+                  return m.group(0) + f"\n                    try {{ if ({vname} != null && {vname}.messages != null) {{ org.telegram.messenger.CustomConfig.filterAndRecordDeletedList(0L, {vname}.messages); }} }} catch (Throwable ignored) {{}}"
+
+              mc = re.sub(
+                  r'(\bTLRPC\.TL_updateDeleteMessages\s+([a-zA-Z0-9_]+)\s*=\s*\(\s*TLRPC\.TL_updateDeleteMessages\s*\)\s*[a-zA-Z0-9_]+\s*;)',
+                  repl_del_msg_var,
                   mc
               )
-              mc = mc_direct_ch_updates[0]
-              c_upd_inline2 = mc_direct_ch_updates[1]
+
+              def repl_del_chan_var(m):
+                  nonlocal c_upd_del
+                  c_upd_del += 1
+                  vname = m.group(2)
+                  return m.group(0) + f"\n                    try {{ if ({vname} != null && {vname}.messages != null) {{ org.telegram.messenger.CustomConfig.filterAndRecordDeletedList(-{vname}.channel_id, {vname}.messages); }} }} catch (Throwable ignored) {{}}"
+
+              mc = re.sub(
+                  r'(\bTLRPC\.TL_updateDeleteChannelMessages\s+([a-zA-Z0-9_]+)\s*=\s*\(\s*TLRPC\.TL_updateDeleteChannelMessages\s*\)\s*[a-zA-Z0-9_]+\s*;)',
+                  repl_del_chan_var,
+                  mc
+              )
 
               mc, c_rd1 = inject_at_all_methods_start(
                   mc,
@@ -1810,10 +1823,10 @@ jobs:
                   build_typing_guard,
                   "NOTES_TYPING_GUARD"
               )
-              if (c_del + c_upd_proc + c_upd_inline1 + c_upd_inline2 + c_rd1 + c_rd2 + c_typ) > 0:
+              if (c_del + c_upd_del + c_rd1 + c_rd2 + c_typ) > 0:
                   with open(mc_path, "w", encoding="utf-8") as f:
                       f.write(mc)
-              diag("MSG_CTRL", f"Patched {mc_path} del={c_del} updProc={c_upd_proc} updInline1={c_upd_inline1} updInline2={c_upd_inline2} readDialog={c_rd1} readContent={c_rd2} typing={c_typ}")
+              diag("MSG_CTRL", f"Patched {mc_path} del={c_del} updDel={c_upd_del} readDialog={c_rd1} readContent={c_rd2} typing={c_typ}")
 
           # Network-level Ghost Read block in ConnectionsManager
           for cm_path in glob.glob("TMessagesProj/src/main/java/**/ConnectionsManager.java", recursive=True):
@@ -1865,22 +1878,16 @@ jobs:
                       ms = f.read()
               except Exception:
                   continue
-              ms, c_ms1 = inject_at_all_methods_start(
+              ms, c_ms = inject_at_all_methods_start(
                   ms,
                   r'(?:public|private|protected)\s+(?:void|ArrayList<[^>]+>|int|boolean)\s+markMessagesAsDeleted\s*\([^)]*\)',
                   build_storage_del_guard,
                   "NOTES_STORAGE_DEL_GUARD"
               )
-              ms, c_ms2 = inject_at_all_methods_start(
-                  ms,
-                  r'(?:public|private|protected)\s+(?:void|ArrayList<[^>]+>|int|boolean)\s+markMessagesAsDeletedInternal\s*\([^)]*\)',
-                  build_storage_del_guard,
-                  "NOTES_STORAGE_DEL_INT_GUARD"
-              )
-              if (c_ms1 + c_ms2) > 0:
+              if c_ms > 0:
                   with open(ms_path, "w", encoding="utf-8") as f:
                       f.write(ms)
-              diag("MSG_STORAGE", f"Patched {ms_path} markMessagesAsDeleted={c_ms1} internal={c_ms2}")
+              diag("MSG_STORAGE", f"Patched {ms_path} markMessagesAsDeleted={c_ms}")
 
           for sm_path in glob.glob("TMessagesProj/src/main/java/**/SecretMediaViewer.java", recursive=True):
               try:
@@ -1994,7 +2001,7 @@ jobs:
                   ui_hooks_ok += 1
               diag("UI_SETTINGS", f"Patched {st_path}: onCreate={c_st_cr}({st_st_cr}), directMenu={c_st_menu}({st_st_menu})")
 
-          # 10B. ChatActivity (Menu + Anti-Delete UI protection on NotificationCenter.messagesDeleted)
+          # 10B. ChatActivity (Menu entry + NotificationCenter.messagesDeleted protection)
           for ca_path in glob.glob("TMessagesProj/src/main/java/**/ChatActivity.java", recursive=True):
               try:
                   with open(ca_path, "r", encoding="utf-8") as f:
@@ -2030,19 +2037,24 @@ jobs:
                   ca_sub_snippet,
                   f"headerItem.addSubItem({notes_menu_id}"
               )
-              ca_del_ui_guard = re.subn(
+              c_ca_del = 0
+              def repl_ca_del(m):
+                  nonlocal c_ca_del
+                  c_ca_del += 1
+                  return m.group(0) + "\n            if (org.telegram.messenger.CustomConfig.isSaveDeletedEnabled(dialog_id)) { return; }"
+
+              ca = re.sub(
                   r'(if\s*\(\s*id\s*==\s*NotificationCenter\.messagesDeleted\s*\)\s*\{)',
-                  r'\1\n            try { if (org.telegram.messenger.CustomConfig.isSaveDeletedEnabled(dialog_id)) { java.util.ArrayList<Integer> _delIds = (java.util.ArrayList<Integer>) args[0]; long _delDid = (Long) args[1]; if (_delDid == dialog_id || _delDid == 0L) { org.telegram.messenger.CustomConfig.markDeletedBatch(dialog_id, _delIds); return; } } } catch (Throwable ignored) {}',
-                  ca
+                  repl_ca_del,
+                  ca,
+                  count=1
               )
-              ca = ca_del_ui_guard[0]
-              c_ca_del_ui = ca_del_ui_guard[1]
-              if (c_ca_cr + c_ca_menu + c_ca_del_ui) > 0:
+              if (c_ca_cr + c_ca_menu + c_ca_del) > 0:
                   with open(ca_path, "w", encoding="utf-8") as f:
                       f.write(ca)
               if c_ca_menu > 0:
                   ui_hooks_ok += 1
-              diag("UI_CHAT", f"Patched {ca_path}: onCreate={c_ca_cr}({st_ca_cr}), directSubItem={c_ca_menu}({st_ca_menu}), uiDelGuard={c_ca_del_ui}")
+              diag("UI_CHAT", f"Patched {ca_path}: onCreate={c_ca_cr}({st_ca_cr}), directSubItem={c_ca_menu}({st_ca_menu}), uiDelGuard={c_ca_del}")
 
           # 10C. DialogsActivity
           for da_path in glob.glob("TMessagesProj/src/main/java/**/DialogsActivity.java", recursive=True):
