@@ -1,4 +1,4 @@
-name: Build Custom Stealth Client APK v14
+name: Build Custom Stealth Client APK v15
 
 on:
   workflow_dispatch:
@@ -46,13 +46,13 @@ jobs:
           if [ -n "$KEYSTORE_B64" ]; then
             echo "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$KS_PATH" || true
             if keytool -list -keystore "$KS_PATH" -storepass "$STORE_PASS" -alias "$KEY_ALIAS" >/dev/null 2>&1; then
-              echo "[v14][KEYSTORE] Decoded keystore verified successfully for alias '$KEY_ALIAS'."
+              echo "[v15][KEYSTORE] Decoded keystore verified successfully for alias '$KEY_ALIAS'."
               VALID_KS=1
             else
-              echo "[v14][KEYSTORE] Warning: Provided keystore or alias '$KEY_ALIAS' failed verification."
+              echo "[v15][KEYSTORE] Warning: Provided keystore or alias '$KEY_ALIAS' failed verification."
               DETECTED_ALIAS=$(keytool -list -keystore "$KS_PATH" -storepass "$STORE_PASS" 2>/dev/null | grep -E "PrivateKeyEntry|keyEntry" | head -n 1 | cut -d',' -f1 | tr -d '[:space:]')
               if [ -n "$DETECTED_ALIAS" ]; then
-                echo "[v14][KEYSTORE] Auto-detected alias inside keystore: $DETECTED_ALIAS"
+                echo "[v15][KEYSTORE] Auto-detected alias inside keystore: $DETECTED_ALIAS"
                 KEY_ALIAS="$DETECTED_ALIAS"
                 VALID_KS=1
               fi
@@ -60,7 +60,7 @@ jobs:
           fi
 
           if [ "$VALID_KS" -eq 0 ]; then
-            echo "[v14][KEYSTORE] Generating fresh fallback release keystore..."
+            echo "[v15][KEYSTORE] Generating fresh fallback release keystore..."
             rm -f "$KS_PATH"
             STORE_PASS="android123"
             KEY_ALIAS="telegram"
@@ -90,30 +90,30 @@ jobs:
 
           if not os.path.exists(model_path):
               try:
-                  print("[v14][WHISPER] Downloading Russian-capable local Whisper model (ggml-small-q5_1.bin)...")
+                  print("[v15][WHISPER] Downloading Russian-capable local Whisper model (ggml-small-q5_1.bin)...")
                   req = urllib.request.Request(model_url, headers={"User-Agent": "Mozilla/5.0"})
                   with urllib.request.urlopen(req, timeout=120) as resp, open(model_path, "wb") as out:
                       out.write(resp.read())
-                  print(f"[v14][WHISPER] Downloaded model to {model_path} ({os.path.getsize(model_path)} bytes)")
+                  print(f"[v15][WHISPER] Downloaded model to {model_path} ({os.path.getsize(model_path)} bytes)")
               except Exception as e:
-                  print(f"[v14][WHISPER][WARN] Could not pre-download Whisper model during build ({e}).")
+                  print(f"[v15][WHISPER][WARN] Could not pre-download Whisper model during build ({e}).")
           else:
-              print(f"[v14][WHISPER] Model already present at {model_path} ({os.path.getsize(model_path)} bytes)")
+              print(f"[v15][WHISPER] Model already present at {model_path} ({os.path.getsize(model_path)} bytes)")
           EOF
 
-      - name: Apply Stealth, Anti-Delete v14 (Post-Eval Pkg + Delete Fixed), Secret Media, Async Local RU Whisper, Local Premium & Ghost Mode
+      - name: Apply Stealth, Anti-Delete v15 (Full Delete Intercept + Deleted Badge + Pkg Enforced), Secret Media, Local RU Whisper & Ghost Mode
         env:
           RAW_API_ID: ${{ secrets.TG_API_ID }}
           RAW_API_HASH: ${{ secrets.TG_API_HASH }}
           NEW_PKG: "com.alexey.notesclient"
           NEW_NAME: "Notes"
         run: |
-          mkdir -p v14_diagnostics
-          python3 - << 'EOF' | tee v14_diagnostics/patch_report.log
+          mkdir -p v15_diagnostics
+          python3 - << 'EOF' | tee v15_diagnostics/patch_report.log
           import os, re, glob, json, copy, sys
 
           def diag(tag, msg):
-              print(f"[v14][{tag}] {msg}", flush=True)
+              print(f"[v15][{tag}] {msg}", flush=True)
 
           def find_matching_brace(text, open_brace_idx):
               depth = 0
@@ -170,7 +170,7 @@ jobs:
                       pos = abs_end
                       continue
                   marker = f"{marker_prefix}_{count}"
-                  if marker in src[brace_idx:brace_idx + 600]:
+                  if marker in src[brace_idx:brace_idx + 700]:
                       pos = brace_idx + 1
                       continue
                   snippet = snippet_builder(sig, marker)
@@ -237,8 +237,7 @@ jobs:
           new_pkg = os.environ.get("NEW_PKG", "com.alexey.notesclient").strip()
           new_name = os.environ.get("NEW_NAME", "Notes").strip()
 
-          diag("DIAG", f"Workflow version: v14 | target pkg={new_pkg} | name={new_name}")
-          diag("DIAG", f"Exists TMessagesProj={os.path.isdir('TMessagesProj')} | TMessagesProj_App={os.path.isdir('TMessagesProj_App')}")
+          diag("DIAG", f"Workflow version: v15 | target pkg={new_pkg} | name={new_name}")
 
           # 0. Maven Central Mirror fallback to avoid HTTP 429
           mirror_snippet = 'maven { url "https://maven-central.storage-download.googleapis.com/maven2" }\n        mavenCentral()'
@@ -441,7 +440,7 @@ jobs:
               except Exception:
                   pass
 
-          # 5. AndroidManifest & XML authorities (only authorities/permissions, keeping namespace intact so R imports never break)
+          # 5. AndroidManifest & XML authorities (only authorities/permissions, keeping namespace intact)
           for mf_path in glob.glob("**/AndroidManifest.xml", recursive=True):
               if "/build/" in mf_path or "\\build\\" in mf_path:
                   continue
@@ -495,7 +494,7 @@ jobs:
               with open(xml_path, "w", encoding="utf-8") as f:
                   f.write(xml)
 
-          # 7. CustomConfig
+          # 7. CustomConfig (Thread-safe Anti-Delete + UI refresh trigger)
           h_dir = "TMessagesProj/src/main/java/org/telegram/messenger"
           os.makedirs(h_dir, exist_ok=True)
           custom_cfg_code = """package org.telegram.messenger;
@@ -543,6 +542,13 @@ jobs:
                   return deletedIds;
               }
 
+              private static synchronized void persistDeletedSet() {
+                  try {
+                      Set<String> copy = new HashSet<>(getDeletedSet());
+                      getPrefs().edit().putStringSet("deleted_msgs_set", copy).apply();
+                  } catch (Throwable ignored) {}
+              }
+
               public static boolean isStockMode(long dialogId) {
                   return getPrefs().getBoolean("stock_" + dialogId, false);
               }
@@ -570,7 +576,7 @@ jobs:
               }
 
               public static int getSavedDeletedCount() {
-                  return getDeletedSet().size();
+                  return getDeletedSet().size() / 2;
               }
 
               public static boolean isGhostRead(long dialogId) {
@@ -806,19 +812,19 @@ jobs:
                   if (msgId != 0) {
                       set.add("0_" + msgId);
                   }
-                  getPrefs().edit().putStringSet("deleted_msgs_set", new HashSet<>(set)).apply();
+                  persistDeletedSet();
               }
 
               public static void markDeletedBatch(long dialogId, java.util.List<Integer> msgIds) {
                   if (!isSaveDeletedEnabled(dialogId) || msgIds == null || msgIds.isEmpty()) return;
                   Set<String> set = getDeletedSet();
                   for (Integer id : msgIds) {
-                      if (id != null) {
+                      if (id != null && id != 0) {
                           set.add(dialogId + "_" + id);
                           set.add("0_" + id);
                       }
                   }
-                  getPrefs().edit().putStringSet("deleted_msgs_set", new HashSet<>(set)).apply();
+                  persistDeletedSet();
               }
 
               public static boolean filterAndRecordDeletedList(long dialogId, java.util.List<Integer> msgIds) {
@@ -831,6 +837,7 @@ jobs:
               }
 
               public static boolean isDeletedLocally(long dialogId, int msgId) {
+                  if (msgId == 0) return false;
                   Set<String> set = getDeletedSet();
                   return set.contains(dialogId + "_" + msgId) || set.contains("0_" + msgId);
               }
@@ -1781,7 +1788,7 @@ jobs:
               f.write("\n".join(whisper_lines) + "\n")
           diag("WHISPER", f"Wrote {h_dir}/LocalWhisperHelper.java ({len(whisper_lines)} lines)")
 
-          # 9. Patch MessagesController, MessagesStorage, ConnectionsManager, SecretMediaViewer, ChatActivity, TranscribeButton & UserConfig
+          # 9. Patch MessagesController, MessagesStorage, ConnectionsManager, SecretMediaViewer, ChatActivity, ChatMessageCell, TranscribeButton & UserConfig
           def build_delete_guard(sig, marker):
               params = parse_java_params(sig)
               did_expr = "0L"
@@ -1847,10 +1854,13 @@ jobs:
                   nonlocal c_upd_del
                   c_upd_del += 1
                   vname = m.group(2)
-                  return m.group(0) + f"\n                    try {{ if ({vname} != null && {vname}.messages != null) {{ org.telegram.messenger.CustomConfig.filterAndRecordDeletedList(0L, {vname}.messages); }} }} catch (Throwable ignored) {{}}"
+                  return (
+                      m.group(0)
+                      + f"\n                    try {{ if ({vname} != null && {vname}.messages != null && org.telegram.messenger.CustomConfig.filterAndRecordDeletedList(0L, {vname}.messages)) {{ org.telegram.messenger.NotificationCenter.getInstance(currentAccount).postNotificationName(org.telegram.messenger.NotificationCenter.updateInterfaces, org.telegram.messenger.MessagesController.UPDATE_MASK_MESSAGE_TEXT); }} }} catch (Throwable ignored) {{}}"
+                  )
 
               mc = re.sub(
-                  r'(\bTLRPC\.TL_updateDeleteMessages\s+([a-zA-Z0-9_]+)\s*=\s*\(\s*TLRPC\.TL_updateDeleteMessages\s*\)\s*[a-zA-Z0-9_]+\s*;)',
+                  r'(\b(?:TLRPC\.)?TL_updateDeleteMessages\s+([a-zA-Z0-9_]+)\s*=\s*\(\s*(?:TLRPC\.)?TL_updateDeleteMessages\s*\)\s*[a-zA-Z0-9_]+\s*;)',
                   repl_del_msg_var,
                   mc
               )
@@ -1859,10 +1869,13 @@ jobs:
                   nonlocal c_upd_del
                   c_upd_del += 1
                   vname = m.group(2)
-                  return m.group(0) + f"\n                    try {{ if ({vname} != null && {vname}.messages != null) {{ org.telegram.messenger.CustomConfig.filterAndRecordDeletedList(-{vname}.channel_id, {vname}.messages); }} }} catch (Throwable ignored) {{}}"
+                  return (
+                      m.group(0)
+                      + f"\n                    try {{ if ({vname} != null && {vname}.messages != null && org.telegram.messenger.CustomConfig.filterAndRecordDeletedList(-{vname}.channel_id, {vname}.messages)) {{ org.telegram.messenger.NotificationCenter.getInstance(currentAccount).postNotificationName(org.telegram.messenger.NotificationCenter.updateInterfaces, org.telegram.messenger.MessagesController.UPDATE_MASK_MESSAGE_TEXT); }} }} catch (Throwable ignored) {{}}"
+                  )
 
               mc = re.sub(
-                  r'(\bTLRPC\.TL_updateDeleteChannelMessages\s+([a-zA-Z0-9_]+)\s*=\s*\(\s*TLRPC\.TL_updateDeleteChannelMessages\s*\)\s*[a-zA-Z0-9_]+\s*;)',
+                  r'(\b(?:TLRPC\.)?TL_updateDeleteChannelMessages\s+([a-zA-Z0-9_]+)\s*=\s*\(\s*(?:TLRPC\.)?TL_updateDeleteChannelMessages\s*\)\s*[a-zA-Z0-9_]+\s*;)',
                   repl_del_chan_var,
                   mc
               )
@@ -1917,6 +1930,7 @@ jobs:
                       f.write(cm)
               diag("CONN_MGR", f"Patched {cm_path} sendRequest={c_cm}({st_cm})")
 
+          # MessagesStorage: protect all markMessagesAsDeleted / markMessagesAsDeletedInternal overloads
           def build_storage_del_guard(sig, marker):
               params = parse_java_params(sig)
               did_expr = "0L"
@@ -1942,7 +1956,7 @@ jobs:
                   continue
               ms, c_ms = inject_at_all_methods_start(
                   ms,
-                  r'(?:public|private|protected)\s+(?:void|ArrayList<[^>]+>|int|boolean)\s+markMessagesAsDeleted\s*\([^)]*\)',
+                  r'(?:public|private|protected)\s+(?:void|ArrayList<[^>]+>|int|boolean)\s+markMessagesAsDeleted(?:Internal)?\s*\([^)]*\)',
                   build_storage_del_guard,
                   "NOTES_STORAGE_DEL_GUARD"
               )
@@ -1950,6 +1964,34 @@ jobs:
                   with open(ms_path, "w", encoding="utf-8") as f:
                       f.write(ms)
               diag("MSG_STORAGE", f"Patched {ms_path} markMessagesAsDeleted={c_ms}")
+
+          # ChatMessageCell: show "[Удалено]" tag next to message time for preserved deleted messages
+          for cmc_path in glob.glob("TMessagesProj/src/main/java/**/ChatMessageCell.java", recursive=True):
+              try:
+                  with open(cmc_path, "r", encoding="utf-8") as f:
+                      cmc = f.read()
+              except Exception:
+                  continue
+              cmc_badge_snippet = """        // NOTES_DELETED_BADGE
+                  try {
+                      if (currentMessageObject != null && currentTimeString != null && org.telegram.messenger.CustomConfig.isDeletedLocally(currentMessageObject.getDialogId(), currentMessageObject.getId())) {
+                          String curStr = currentTimeString.toString();
+                          if (!curStr.contains("[Удалено]")) {
+                              currentTimeString = "[Удалено] " + curStr;
+                          }
+                      }
+                  } catch (Throwable ignored) {}"""
+              cmc, c_cmc, st_cmc = inject_after_statement_in_method(
+                  cmc,
+                  r'(?:public|private|protected)\s+void\s+measureTime\s*\([^)]*\)',
+                  r'currentTimeString\s*=[^;]+;',
+                  cmc_badge_snippet,
+                  "NOTES_DELETED_BADGE"
+              )
+              if c_cmc > 0:
+                  with open(cmc_path, "w", encoding="utf-8") as f:
+                      f.write(cmc)
+              diag("MSG_CELL", f"Patched {cmc_path} deletedBadge={c_cmc}({st_cmc})")
 
           for sm_path in glob.glob("TMessagesProj/src/main/java/**/SecretMediaViewer.java", recursive=True):
               try:
@@ -2006,7 +2048,7 @@ jobs:
               diag("USER_CFG", f"Patched {uc_path} isPremium={c_uc}({st_uc})")
 
           # 10. Direct OnClickListener UI Hooks in SettingsActivity, ChatActivity & DialogsActivity
-          notes_menu_id = 99115
+          notes_menu_id = 99116
           ui_hooks_ok = 0
 
           # 10A. SettingsActivity
@@ -2103,7 +2145,13 @@ jobs:
               def repl_ca_del(m):
                   nonlocal c_ca_del
                   c_ca_del += 1
-                  return m.group(0) + "\n            if (org.telegram.messenger.CustomConfig.isSaveDeletedEnabled(dialog_id)) { return; }"
+                  return (
+                      m.group(0)
+                      + "\n            if (org.telegram.messenger.CustomConfig.isSaveDeletedEnabled(dialog_id)) {"
+                      + "\n                try { java.util.ArrayList<Integer> delList = (java.util.ArrayList<Integer>) args[0]; org.telegram.messenger.CustomConfig.markDeletedBatch(dialog_id, delList); if (chatListView != null) { chatListView.invalidateViews(); } } catch (Throwable ignored) {}"
+                      + "\n                return;"
+                      + "\n            }"
+                  )
 
               ca = re.sub(
                   r'(if\s*\(\s*id\s*==\s*NotificationCenter\.messagesDeleted\s*\)\s*\{)',
@@ -2193,11 +2241,11 @@ jobs:
           "$AAPT" dump badging "$APK_PATH" | grep -q "package: name='com.alexey.notesclient'"
           "$APKSIGNER" verify --verbose --print-certs "$APK_PATH"
 
-      - name: Upload APK & v14 Diagnostics
+      - name: Upload APK & v15 Diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: NotesClient-arm64-v14
+          name: NotesClient-arm64-v15
           path: |
             TMessagesProj_App/build/outputs/apk/**/*.apk
-            v14_diagnostics/patch_report.log
+            v15_diagnostics/patch_report.log
