@@ -1,4 +1,4 @@
-name: Build Custom Stealth Client APK v12
+name: Build Custom Stealth Client APK v13
 
 on:
   workflow_dispatch:
@@ -46,13 +46,13 @@ jobs:
           if [ -n "$KEYSTORE_B64" ]; then
             echo "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$KS_PATH" || true
             if keytool -list -keystore "$KS_PATH" -storepass "$STORE_PASS" -alias "$KEY_ALIAS" >/dev/null 2>&1; then
-              echo "[v12][KEYSTORE] Decoded keystore verified successfully for alias '$KEY_ALIAS'."
+              echo "[v13][KEYSTORE] Decoded keystore verified successfully for alias '$KEY_ALIAS'."
               VALID_KS=1
             else
-              echo "[v12][KEYSTORE] Warning: Provided keystore or alias '$KEY_ALIAS' failed verification."
+              echo "[v13][KEYSTORE] Warning: Provided keystore or alias '$KEY_ALIAS' failed verification."
               DETECTED_ALIAS=$(keytool -list -keystore "$KS_PATH" -storepass "$STORE_PASS" 2>/dev/null | grep -E "PrivateKeyEntry|keyEntry" | head -n 1 | cut -d',' -f1 | tr -d '[:space:]')
               if [ -n "$DETECTED_ALIAS" ]; then
-                echo "[v12][KEYSTORE] Auto-detected alias inside keystore: $DETECTED_ALIAS"
+                echo "[v13][KEYSTORE] Auto-detected alias inside keystore: $DETECTED_ALIAS"
                 KEY_ALIAS="$DETECTED_ALIAS"
                 VALID_KS=1
               fi
@@ -60,7 +60,7 @@ jobs:
           fi
 
           if [ "$VALID_KS" -eq 0 ]; then
-            echo "[v12][KEYSTORE] Generating fresh fallback release keystore..."
+            echo "[v13][KEYSTORE] Generating fresh fallback release keystore..."
             rm -f "$KS_PATH"
             STORE_PASS="android123"
             KEY_ALIAS="telegram"
@@ -90,30 +90,30 @@ jobs:
 
           if not os.path.exists(model_path):
               try:
-                  print("[v12][WHISPER] Downloading Russian-capable local Whisper model (ggml-small-q5_1.bin)...")
+                  print("[v13][WHISPER] Downloading Russian-capable local Whisper model (ggml-small-q5_1.bin)...")
                   req = urllib.request.Request(model_url, headers={"User-Agent": "Mozilla/5.0"})
                   with urllib.request.urlopen(req, timeout=120) as resp, open(model_path, "wb") as out:
                       out.write(resp.read())
-                  print(f"[v12][WHISPER] Downloaded model to {model_path} ({os.path.getsize(model_path)} bytes)")
+                  print(f"[v13][WHISPER] Downloaded model to {model_path} ({os.path.getsize(model_path)} bytes)")
               except Exception as e:
-                  print(f"[v12][WHISPER][WARN] Could not pre-download Whisper model during build ({e}).")
+                  print(f"[v13][WHISPER][WARN] Could not pre-download Whisper model during build ({e}).")
           else:
-              print(f"[v12][WHISPER] Model already present at {model_path} ({os.path.getsize(model_path)} bytes)")
+              print(f"[v13][WHISPER] Model already present at {model_path} ({os.path.getsize(model_path)} bytes)")
           EOF
 
-      - name: Apply Stealth, Anti-Delete v12 (Fixed), Secret Media, Async Local RU Whisper, Local Premium & Ghost Mode
+      - name: Apply Stealth, Anti-Delete v13 (Pkg + Manifest + Delete Fixed), Secret Media, Async Local RU Whisper, Local Premium & Ghost Mode
         env:
           RAW_API_ID: ${{ secrets.TG_API_ID }}
           RAW_API_HASH: ${{ secrets.TG_API_HASH }}
           NEW_PKG: "com.alexey.notesclient"
           NEW_NAME: "Notes"
         run: |
-          mkdir -p v12_diagnostics
-          python3 - << 'EOF' | tee v12_diagnostics/patch_report.log
+          mkdir -p v13_diagnostics
+          python3 - << 'EOF' | tee v13_diagnostics/patch_report.log
           import os, re, glob, json, copy, sys
 
           def diag(tag, msg):
-              print(f"[v12][{tag}] {msg}", flush=True)
+              print(f"[v13][{tag}] {msg}", flush=True)
 
           def find_matching_brace(text, open_brace_idx):
               depth = 0
@@ -237,7 +237,7 @@ jobs:
           new_pkg = os.environ.get("NEW_PKG", "com.alexey.notesclient").strip()
           new_name = os.environ.get("NEW_NAME", "Notes").strip()
 
-          diag("DIAG", f"Workflow version: v12-fixed | target pkg={new_pkg} | name={new_name}")
+          diag("DIAG", f"Workflow version: v13 | target pkg={new_pkg} | name={new_name}")
           diag("DIAG", f"Exists TMessagesProj={os.path.isdir('TMessagesProj')} | TMessagesProj_App={os.path.isdir('TMessagesProj_App')}")
 
           # 0. Maven Central Mirror fallback to avoid HTTP 429
@@ -290,7 +290,7 @@ jobs:
                       f.write(al)
                   diag("APPLOADER", f"Patched getApplicationId count={cnt}")
 
-          # 2. Standalone Package ID, Flavor Suffixes & Authorities
+          # 2. Standalone Package ID, Namespace, Flavor Suffixes & Authorities across all Gradle & Kotlin DSL files
           for gf_path in glob.glob("**/*.gradle*", recursive=True) + glob.glob("buildSrc/**/*.kt", recursive=True):
               if "/build/" in gf_path or "\\build\\" in gf_path or "/.gradle/" in gf_path:
                   continue
@@ -312,7 +312,7 @@ jobs:
                   with open(gf_path, "w", encoding="utf-8") as f:
                       f.write(gf_new)
 
-          # 3. Force applicationId, arm64-only ABI filter & Release Signing
+          # 3. Force applicationId (AGP 8+ androidComponents + legacy applicationVariants), arm64-only ABI filter & Release Signing
           app_id_and_signing_patch = f"""
           if (project.hasProperty("android")) {{
               project.android {{
@@ -343,15 +343,25 @@ jobs:
                       }}
                   }}
               }}
+              if (project.hasProperty("androidComponents")) {{
+                  project.androidComponents {{
+                      onVariants(selector().all()) {{ variant ->
+                          if (variant.hasProperty("applicationId")) {{
+                              variant.applicationId.set("{new_pkg}")
+                          }}
+                      }}
+                  }}
+              }}
           }}
           """
-          if os.path.exists("TMessagesProj_App/build.gradle"):
-              with open("TMessagesProj_App/build.gradle", "r", encoding="utf-8") as f:
-                  mg = f.read()
-              if "my_telegram.jks" not in mg:
-                  with open("TMessagesProj_App/build.gradle", "w", encoding="utf-8") as f:
-                      f.write(mg + "\n" + app_id_and_signing_patch)
-                  diag("APP_GRADLE", "Appended package/ABI/signing block to TMessagesProj_App/build.gradle")
+          for target_gradle in ["TMessagesProj/build.gradle", "TMessagesProj_App/build.gradle"]:
+              if os.path.exists(target_gradle):
+                  with open(target_gradle, "r", encoding="utf-8") as f:
+                      mg = f.read()
+                  if "NOTES_FORCE_PKG_BLOCK" not in mg:
+                      with open(target_gradle, "w", encoding="utf-8") as f:
+                          f.write(mg + "\n// NOTES_FORCE_PKG_BLOCK\n" + app_id_and_signing_patch)
+                      diag("APP_GRADLE", f"Appended package/ABI/signing block to {target_gradle}")
 
           # 4. google-services.json
           for gs_path in glob.glob("**/google-services.json", recursive=True):
@@ -379,7 +389,7 @@ jobs:
               except Exception:
                   pass
 
-          # 5. AndroidManifest & XML authorities
+          # 5. AndroidManifest & XML authorities (including root manifest package attribute)
           for mf_path in glob.glob("**/AndroidManifest.xml", recursive=True):
               if "/build/" in mf_path or "\\build\\" in mf_path:
                   continue
@@ -388,6 +398,11 @@ jobs:
                       mf = f.read()
               except Exception:
                   continue
+              mf = re.sub(
+                  r'(<manifest\b[^>]*?\bpackage\s*=\s*["\'])org\.telegram\.messenger(?:\.beta|\.web)?(["\'])',
+                  rf'\g<1>{new_pkg}\g<2>',
+                  mf
+              )
               for suff in [
                   "provider", "call_provider", "notification_image_provider", "beta_provider",
                   "permission.MAPS_RECEIVE", "permission.C2D_MESSAGE", "DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
@@ -406,6 +421,7 @@ jobs:
                   )
               with open(mf_path, "w", encoding="utf-8") as f:
                   f.write(mf)
+              diag("MANIFEST", f"Updated {mf_path} for pkg={new_pkg}")
 
           for rx_path in glob.glob("**/res/xml/*.xml", recursive=True):
               if "/build/" in rx_path or "\\build\\" in rx_path:
@@ -1779,7 +1795,6 @@ jobs:
                   "NOTES_DEL_GUARD"
               )
 
-              # Safe update-level delete interception (only when typed local variable already exists in scope, never emits bare return in non-void methods)
               c_upd_del = 0
               def repl_del_msg_var(m):
                   nonlocal c_upd_del
@@ -1944,7 +1959,7 @@ jobs:
               diag("USER_CFG", f"Patched {uc_path} isPremium={c_uc}({st_uc})")
 
           # 10. Direct OnClickListener UI Hooks in SettingsActivity, ChatActivity & DialogsActivity
-          notes_menu_id = 99112
+          notes_menu_id = 99114
           ui_hooks_ok = 0
 
           # 10A. SettingsActivity
@@ -2127,11 +2142,11 @@ jobs:
           "$AAPT" dump badging "$APK_PATH" | grep -q "package: name='com.alexey.notesclient'"
           "$APKSIGNER" verify --verbose --print-certs "$APK_PATH"
 
-      - name: Upload APK & v12 Diagnostics
+      - name: Upload APK & v13 Diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: NotesClient-arm64-v12
+          name: NotesClient-arm64-v13
           path: |
             TMessagesProj_App/build/outputs/apk/**/*.apk
-            v12_diagnostics/patch_report.log
+            v13_diagnostics/patch_report.log
