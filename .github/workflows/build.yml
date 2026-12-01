@@ -1,4 +1,4 @@
-name: Build Custom Stealth Client APK v21
+name: Build Custom Stealth Client APK v22
 
 on:
   workflow_dispatch:
@@ -46,13 +46,13 @@ jobs:
           if [ -n "$KEYSTORE_B64" ]; then
             echo "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$KS_PATH" || true
             if keytool -list -keystore "$KS_PATH" -storepass "$STORE_PASS" -alias "$KEY_ALIAS" >/dev/null 2>&1; then
-              echo "[v21][KEYSTORE] Decoded keystore verified successfully for alias '$KEY_ALIAS'."
+              echo "[v22][KEYSTORE] Decoded keystore verified successfully for alias '$KEY_ALIAS'."
               VALID_KS=1
             else
-              echo "[v21][KEYSTORE] Warning: Provided keystore or alias '$KEY_ALIAS' failed verification."
+              echo "[v22][KEYSTORE] Warning: Provided keystore or alias '$KEY_ALIAS' failed verification."
               DETECTED_ALIAS=$(keytool -list -keystore "$KS_PATH" -storepass "$STORE_PASS" 2>/dev/null | grep -E "PrivateKeyEntry|keyEntry" | head -n 1 | cut -d',' -f1 | tr -d '[:space:]')
               if [ -n "$DETECTED_ALIAS" ]; then
-                echo "[v21][KEYSTORE] Auto-detected alias inside keystore: $DETECTED_ALIAS"
+                echo "[v22][KEYSTORE] Auto-detected alias inside keystore: $DETECTED_ALIAS"
                 KEY_ALIAS="$DETECTED_ALIAS"
                 VALID_KS=1
               fi
@@ -60,7 +60,7 @@ jobs:
           fi
 
           if [ "$VALID_KS" -eq 0 ]; then
-            echo "[v21][KEYSTORE] Generating fresh fallback release keystore..."
+            echo "[v22][KEYSTORE] Generating fresh fallback release keystore..."
             rm -f "$KS_PATH"
             STORE_PASS="android123"
             KEY_ALIAS="telegram"
@@ -90,33 +90,33 @@ jobs:
 
           if not os.path.exists(model_path):
               try:
-                  print("[v21][WHISPER] Downloading Russian-capable local Whisper model (ggml-small-q5_1.bin)...")
+                  print("[v22][WHISPER] Downloading Russian-capable local Whisper model (ggml-small-q5_1.bin)...")
                   req = urllib.request.Request(model_url, headers={"User-Agent": "Mozilla/5.0"})
                   with urllib.request.urlopen(req, timeout=120) as resp, open(model_path, "wb") as out:
                       out.write(resp.read())
-                  print(f"[v21][WHISPER] Downloaded model to {model_path} ({os.path.getsize(model_path)} bytes)")
+                  print(f"[v22][WHISPER] Downloaded model to {model_path} ({os.path.getsize(model_path)} bytes)")
               except Exception as e:
-                  print(f"[v21][WHISPER][WARN] Could not pre-download Whisper model during build ({e}).")
+                  print(f"[v22][WHISPER][WARN] Could not pre-download Whisper model during build ({e}).")
           else:
-              print(f"[v21][WHISPER] Model already present at {model_path} ({os.path.getsize(model_path)} bytes)")
+              print(f"[v22][WHISPER] Model already present at {model_path} ({os.path.getsize(model_path)} bytes)")
           EOF
 
-      - name: Apply Stealth, Anti-Delete v21 (Deep ApplicationId + Resource/Packaging Rewrite + Full Delete Intercept), Secret Media, Local RU Whisper & Ghost Mode
+      - name: Apply Stealth, Anti-Delete v22 (Deep ApplicationId + Resource/Packaging Rewrite + Full Delete Intercept), Secret Media, Local RU Whisper & Ghost Mode
         env:
           RAW_API_ID: ${{ secrets.TG_API_ID }}
           RAW_API_HASH: ${{ secrets.TG_API_HASH }}
           NEW_PKG: "com.alexey.notesclient"
           NEW_NAME: "Notes"
         run: |
-          mkdir -p v21_diagnostics
-          echo "=== PRE-PATCH DIAGNOSTIC: WHERE IS org.telegram.messenger IN CONFIGS ===" | tee v21_diagnostics/pkg_sources.log
-          grep -rnE "applicationId|namespace|package=|org\.telegram\.messenger" TMessagesProj_App/ TMessagesProj/config/ build.gradle* settings.gradle* gradle.properties 2>/dev/null | head -n 140 | tee -a v21_diagnostics/pkg_sources.log || true
+          mkdir -p v22_diagnostics
+          echo "=== PRE-PATCH DIAGNOSTIC: WHERE IS org.telegram.messenger IN CONFIGS ===" | tee v22_diagnostics/pkg_sources.log
+          grep -rnE "applicationId|namespace|package=|org\.telegram\.messenger" TMessagesProj_App/ TMessagesProj/config/ build.gradle* settings.gradle* gradle.properties 2>/dev/null | head -n 140 | tee -a v22_diagnostics/pkg_sources.log || true
 
-          python3 - << 'EOF' | tee v21_diagnostics/patch_report.log
+          python3 - << 'EOF' | tee v22_diagnostics/patch_report.log
           import os, re, glob, json, copy, sys
 
           def diag(tag, msg):
-              print(f"[v21][{tag}] {msg}", flush=True)
+              print(f"[v22][{tag}] {msg}", flush=True)
 
           def find_matching_brace(text, open_brace_idx):
               depth = 0
@@ -240,7 +240,7 @@ jobs:
           new_pkg = os.environ.get("NEW_PKG", "com.alexey.notesclient").strip()
           new_name = os.environ.get("NEW_NAME", "Notes").strip()
 
-          diag("DIAG", f"Workflow version: v21 | target pkg={new_pkg} | name={new_name}")
+          diag("DIAG", f"Workflow version: v22 | target pkg={new_pkg} | name={new_name}")
 
           # 0. Maven Central Mirror fallback to avoid HTTP 429
           mirror_snippet = 'maven { url "https://maven-central.storage-download.googleapis.com/maven2" }\n        mavenCentral()'
@@ -328,12 +328,35 @@ jobs:
                       f.write(gf_new)
                   diag("GRADLE_TEXT", f"Updated applicationId/authorities in {gf_path}")
 
-          # 3. Enforce applicationId, signing AND TaskGraph + Packaging Manifest/Resource Rewrite in TMessagesProj_App/build.gradle(.kts)
+          # 3. Enforce applicationId directly in defaultConfig & productFlavors + signing + TaskGraph hook
           app_gradle_groovy = "TMessagesProj_App/build.gradle"
           app_gradle_kts = "TMessagesProj_App/build.gradle.kts"
 
+          def patch_groovy_build_file(ag_text, pkg):
+              # Ensure defaultConfig sets applicationId directly
+              def repl_default_cfg(m):
+                  block = m.group(0)
+                  if 'applicationId' not in block:
+                      return block[:-1] + f'\n        applicationId "{pkg}"\n    }}'
+                  return re.sub(r'applicationId\s+[^\r\n]+', f'applicationId "{pkg}"', block)
+
+              ag_text = re.sub(r'defaultConfig\s*\{.*?\n    \}', repl_default_cfg, ag_text, flags=re.DOTALL)
+
+              # Ensure productFlavors (including afat) do not override with org.telegram.messenger or suffix
+              ag_text = re.sub(
+                  r'applicationId\s+["\']org\.telegram\.messenger[^"\']*["\']',
+                  f'applicationId "{pkg}"',
+                  ag_text
+              )
+              ag_text = re.sub(
+                  r'applicationIdSuffix\s+["\'][^"\']*["\']',
+                  '',
+                  ag_text
+              )
+              return ag_text
+
           agp8_groovy_hook = f"""
-          // NOTES_AGP8_ONVARIANTS_PKG_V21
+          // NOTES_AGP8_ONVARIANTS_PKG_V22
           android {{
               defaultConfig {{
                   applicationId "{new_pkg}"
@@ -405,9 +428,10 @@ jobs:
                                           def patched = txt.replace('package="org.telegram.messenger"', 'package="{new_pkg}"')
                                           patched = patched.replace('android:authorities="org.telegram.messenger.', 'android:authorities="{new_pkg}.')
                                           patched = patched.replace('org.telegram.messenger.permission.', '{new_pkg}.permission.')
+                                          patched = patched.replace('org.telegram.messenger.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION', '{new_pkg}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION')
                                           if (patched != txt) {{
                                               mf.setText(patched, "UTF-8")
-                                              println("[v21][TASKGRAPH_REWRITE] Updated " + mf.absolutePath + " during " + t.name)
+                                              println("[v22][TASKGRAPH_REWRITE] Updated " + mf.absolutePath + " during " + t.name)
                                           }}
                                       }}
                                   }}
@@ -420,7 +444,7 @@ jobs:
           """
 
           agp8_kts_hook = f"""
-          // NOTES_AGP8_ONVARIANTS_PKG_V21
+          // NOTES_AGP8_ONVARIANTS_PKG_V22
           android {{
               defaultConfig {{
                   applicationId = "{new_pkg}"
@@ -467,9 +491,10 @@ jobs:
                                           var patched = txt.replace("package=\\"org.telegram.messenger\\"", "package=\\"{new_pkg}\\"")
                                           patched = patched.replace("android:authorities=\\"org.telegram.messenger.", "android:authorities=\\"{new_pkg}.")
                                           patched = patched.replace("org.telegram.messenger.permission.", "{new_pkg}.permission.")
+                                          patched = patched.replace("org.telegram.messenger.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION", "{new_pkg}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
                                           if (patched != txt) {{
                                               mf.writeText(patched, Charsets.UTF_8)
-                                              println("[v21][TASKGRAPH_REWRITE] Updated " + mf.absolutePath + " during " + t.name)
+                                              println("[v22][TASKGRAPH_REWRITE] Updated " + mf.absolutePath + " during " + t.name)
                                           }}
                                       }}
                                   }}
@@ -483,18 +508,18 @@ jobs:
 
           if os.path.exists(app_gradle_groovy):
               with open(app_gradle_groovy, "r", encoding="utf-8") as f:
-                  ag = f.read()
-              if "NOTES_AGP8_ONVARIANTS_PKG_V21" not in ag:
+                  ag = patch_groovy_build_file(f.read(), new_pkg)
+              if "NOTES_AGP8_ONVARIANTS_PKG_V22" not in ag:
                   with open(app_gradle_groovy, "w", encoding="utf-8") as f:
                       f.write(ag + "\n" + agp8_groovy_hook)
-                  diag("APP_GRADLE", f"Injected v21 taskGraph manifest+packaging hook into {app_gradle_groovy}")
+                  diag("APP_GRADLE", f"Injected v22 taskGraph manifest+packaging hook into {app_gradle_groovy}")
           elif os.path.exists(app_gradle_kts):
               with open(app_gradle_kts, "r", encoding="utf-8") as f:
                   ag = f.read()
-              if "NOTES_AGP8_ONVARIANTS_PKG_V21" not in ag:
+              if "NOTES_AGP8_ONVARIANTS_PKG_V22" not in ag:
                   with open(app_gradle_kts, "w", encoding="utf-8") as f:
                       f.write(ag + "\n" + agp8_kts_hook)
-                  diag("APP_GRADLE", f"Injected v21 taskGraph manifest+packaging hook into {app_gradle_kts}")
+                  diag("APP_GRADLE", f"Injected v22 taskGraph manifest+packaging hook into {app_gradle_kts}")
 
           # 4. google-services.json
           for gs_path in glob.glob("**/google-services.json", recursive=True):
@@ -2314,10 +2339,11 @@ jobs:
               patched = txt.replace('package="org.telegram.messenger"', f'package="{pkg}"')
               patched = patched.replace('android:authorities="org.telegram.messenger.', f'android:authorities="{pkg}.')
               patched = patched.replace('org.telegram.messenger.permission.', f'{pkg}.permission.')
+              patched = patched.replace('org.telegram.messenger.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION', f'{pkg}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION')
               if patched != txt:
                   with open(mf, "w", encoding="utf-8") as f:
                       f.write(patched)
-                  print(f"[v21][GATE_REWRITE] Updated {mf}")
+                  print(f"[v22][GATE_REWRITE] Updated {mf}")
               with open(mf, "r", encoding="utf-8") as f:
                   final_txt = f.read()
               assert f'package="{pkg}"' in final_txt, f"Package not found in {mf}"
@@ -2346,17 +2372,66 @@ jobs:
           BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
           AAPT="$BUILD_TOOLS_DIR/aapt2"
           APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
+          ZIPALIGN="$BUILD_TOOLS_DIR/zipalign"
+
+          PKG_ACTUAL=$("$AAPT" dump badging "$APK_PATH" | awk -F"'" '/^package: name=/{print $2}')
+          echo "Detected APK package: $PKG_ACTUAL"
+
+          if [ "$PKG_ACTUAL" != "com.alexey.notesclient" ]; then
+            echo "[v22][APK_REPACK] Package mismatch ($PKG_ACTUAL != com.alexey.notesclient). Repacking manifest & resigning APK..."
+            sudo apt-get update -qq && sudo apt-get install -y -qq apktool >/dev/null 2>&1 || true
+            rm -rf v22_repack_work
+            mkdir -p v22_repack_work
+            apktool d -f "$APK_PATH" -o v22_repack_work/unpacked
+            python3 - << 'PYEOF'
+            import re
+
+            new_pkg = "com.alexey.notesclient"
+            mf_path = "v22_repack_work/unpacked/AndroidManifest.xml"
+            with open(mf_path, "r", encoding="utf-8") as f:
+                xml = f.read()
+
+            xml = re.sub(r'(<manifest\b[^>]*\bpackage=")org\.telegram\.messenger(")', rf'\g<1>{new_pkg}\g<2>', xml)
+            xml = xml.replace("org.telegram.messenger.permission.MAPS_RECEIVE", f"{new_pkg}.permission.MAPS_RECEIVE")
+            xml = xml.replace("org.telegram.messenger.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION", f"{new_pkg}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
+            xml = re.sub(r'(android:authorities=["\'])org\.telegram\.messenger\.([^"\']+)(["\'])', rf'\g<1>{new_pkg}.\g<2>\g<3>', xml)
+
+            with open(mf_path, "w", encoding="utf-8") as f:
+                f.write(xml)
+
+            yml_path = "v22_repack_work/unpacked/apktool.yml"
+            try:
+                with open(yml_path, "r", encoding="utf-8") as f:
+                    yml = f.read()
+                yml = re.sub(r'renameManifestPackage:\s*.*', f'renameManifestPackage: {new_pkg}', yml)
+                with open(yml_path, "w", encoding="utf-8") as f:
+                    f.write(yml)
+            except Exception:
+                pass
+            PYEOF
+
+            apktool b v22_repack_work/unpacked -o v22_repack_work/unsigned.apk
+            "$ZIPALIGN" -f -p 4 v22_repack_work/unsigned.apk v22_repack_work/aligned.apk
+            "$APKSIGNER" sign \
+              --ks "TMessagesProj/my_telegram.jks" \
+              --ks-key-alias "$EFFECTIVE_KEY_ALIAS" \
+              --ks-pass "pass:$EFFECTIVE_STORE_PASS" \
+              --key-pass "pass:$EFFECTIVE_KEY_PASS" \
+              --out "$APK_PATH" \
+              v22_repack_work/aligned.apk
+          fi
+
           "$AAPT" dump badging "$APK_PATH" | head -n 30
           echo "=== SEARCHING org.telegram.messenger IN APK BADGING ==="
           "$AAPT" dump badging "$APK_PATH" | grep -n "org.telegram.messenger" || true
           "$AAPT" dump badging "$APK_PATH" | grep -q "package: name='com.alexey.notesclient'"
           "$APKSIGNER" verify --verbose --print-certs "$APK_PATH"
 
-      - name: Upload APK & v21 Diagnostics
+      - name: Upload APK & v22 Diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: NotesClient-arm64-v21
+          name: NotesClient-arm64-v22
           path: |
             TMessagesProj_App/build/outputs/apk/**/*.apk
-            v21_diagnostics/
+            v22_diagnostics/
