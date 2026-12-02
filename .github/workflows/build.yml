@@ -1,4 +1,4 @@
-name: Build Custom Stealth Client APK v24
+name: Build Custom Stealth Client APK v25
 
 on:
   workflow_dispatch:
@@ -46,13 +46,13 @@ jobs:
           if [ -n "$KEYSTORE_B64" ]; then
             echo "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$KS_PATH" || true
             if keytool -list -keystore "$KS_PATH" -storepass "$STORE_PASS" -alias "$KEY_ALIAS" >/dev/null 2>&1; then
-              echo "[v24][KEYSTORE] Decoded keystore verified successfully for alias '$KEY_ALIAS'."
+              echo "[v25][KEYSTORE] Decoded keystore verified successfully for alias '$KEY_ALIAS'."
               VALID_KS=1
             else
-              echo "[v24][KEYSTORE] Warning: Provided keystore or alias '$KEY_ALIAS' failed verification."
+              echo "[v25][KEYSTORE] Warning: Provided keystore or alias '$KEY_ALIAS' failed verification."
               DETECTED_ALIAS=$(keytool -list -keystore "$KS_PATH" -storepass "$STORE_PASS" 2>/dev/null | grep -E "PrivateKeyEntry|keyEntry" | head -n 1 | cut -d',' -f1 | tr -d '[:space:]')
               if [ -n "$DETECTED_ALIAS" ]; then
-                echo "[v24][KEYSTORE] Auto-detected alias inside keystore: $DETECTED_ALIAS"
+                echo "[v25][KEYSTORE] Auto-detected alias inside keystore: $DETECTED_ALIAS"
                 KEY_ALIAS="$DETECTED_ALIAS"
                 VALID_KS=1
               fi
@@ -60,7 +60,7 @@ jobs:
           fi
 
           if [ "$VALID_KS" -eq 0 ]; then
-            echo "[v24][KEYSTORE] Generating fresh fallback release keystore..."
+            echo "[v25][KEYSTORE] Generating fresh fallback release keystore..."
             rm -f "$KS_PATH"
             STORE_PASS="android123"
             KEY_ALIAS="telegram"
@@ -74,14 +74,17 @@ jobs:
               -dname "CN=Notes, OU=Dev, O=Custom, L=City, S=State, C=US"
           fi
 
+          ls -lh "$KS_PATH"
+          echo "EFFECTIVE_KS_PATH=$KS_PATH" >> "$GITHUB_ENV"
           echo "EFFECTIVE_STORE_PASS=$STORE_PASS" >> "$GITHUB_ENV"
           echo "EFFECTIVE_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
           echo "EFFECTIVE_KEY_PASS=$KEY_PASS" >> "$GITHUB_ENV"
 
       - name: Prepare Binary AXML Patcher & Smoke-Test APK Repack (10s Gate)
         run: |
+          set -e
           cat << 'PYEOF' > /tmp/axml_pkg_patcher.py
-          import struct, sys, zipfile, shutil, os
+          import struct, sys, zipfile, os
 
           def patch_axml_bytes(data: bytes, old_pkg: str, new_pkg: str) -> bytes:
               if len(data) < 8:
@@ -146,7 +149,6 @@ jobs:
                           if ns == old_pkg:
                               ns = new_pkg
                           elif ns.startswith(old_pkg + "."):
-                              # Keep Java class names intact, rewrite authorities & permissions
                               tail = ns[len(old_pkg) + 1:]
                               if (
                                   tail in ("provider", "call_provider", "notification_image_provider", "beta_provider", "DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
@@ -198,7 +200,7 @@ jobs:
                       patched_file.extend(new_chunk)
                       patched_file.extend(data[pos + c_size:])
                       struct.pack_into("<I", patched_file, 4, len(patched_file))
-                      print(f"[v24][AXML] Replaced {replaced_count} manifest strings ({old_pkg} -> {new_pkg})")
+                      print(f"[v25][AXML] Replaced {replaced_count} manifest strings ({old_pkg} -> {new_pkg})", flush=True)
                       return bytes(patched_file)
                   pos += c_size
               return data
@@ -231,9 +233,15 @@ jobs:
               repack_apk_axml(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4])
           PYEOF
 
-          # Smoke test AXML patcher right now in 5 seconds before 35m build!
+          echo "[v25][SMOKE_TEST] Locating build-tools and android.jar..."
           BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
-          ANDROID_JAR=$(ls -d "$ANDROID_HOME"/platforms/android-* 2>/dev/null | sort -V | tail -n 1)/android.jar
+          ANDROID_JAR=$(ls -d "$ANDROID_HOME"/platforms/android-*/android.jar 2>/dev/null | sort -V | tail -n 1)
+          echo "[v25][SMOKE_TEST] BUILD_TOOLS_DIR=$BUILD_TOOLS_DIR"
+          echo "[v25][SMOKE_TEST] ANDROID_JAR=$ANDROID_JAR"
+          test -x "$BUILD_TOOLS_DIR/aapt2"
+          test -f "$ANDROID_JAR"
+
+          rm -rf /tmp/axml_test
           mkdir -p /tmp/axml_test
           cat << 'XMLEOF' > /tmp/axml_test/AndroidManifest.xml
           <?xml version="1.0" encoding="utf-8"?>
@@ -253,20 +261,33 @@ jobs:
               </application>
           </manifest>
           XMLEOF
-          "$BUILD_TOOLS_DIR/aapt" package -f -M /tmp/axml_test/AndroidManifest.xml -I "$ANDROID_JAR" -F /tmp/axml_test/test_in.apk
+
+          echo "[v25][SMOKE_TEST] Linking dummy APK with aapt2 link..."
+          "$BUILD_TOOLS_DIR/aapt2" link \
+            --manifest /tmp/axml_test/AndroidManifest.xml \
+            -I "$ANDROID_JAR" \
+            -o /tmp/axml_test/test_in.apk
+
+          echo "[v25][SMOKE_TEST] Running binary AXML repack..."
           python3 /tmp/axml_pkg_patcher.py /tmp/axml_test/test_in.apk /tmp/axml_test/test_unsigned.apk "org.telegram.messenger" "com.alexey.notesclient"
+
+          echo "[v25][SMOKE_TEST] Aligning and signing..."
           "$BUILD_TOOLS_DIR/zipalign" -f -p 4 /tmp/axml_test/test_unsigned.apk /tmp/axml_test/test_aligned.apk
           "$BUILD_TOOLS_DIR/apksigner" sign \
-            --ks "TMessagesProj/my_telegram.jks" \
+            --ks "$EFFECTIVE_KS_PATH" \
             --ks-key-alias "$EFFECTIVE_KEY_ALIAS" \
             --ks-pass "pass:$EFFECTIVE_STORE_PASS" \
             --key-pass "pass:$EFFECTIVE_KEY_PASS" \
             --out /tmp/axml_test/test_signed.apk \
             /tmp/axml_test/test_aligned.apk
-          "$BUILD_TOOLS_DIR/aapt2" dump badging /tmp/axml_test/test_signed.apk | grep -q "package: name='com.alexey.notesclient'"
-          "$BUILD_TOOLS_DIR/aapt2" dump badging /tmp/axml_test/test_signed.apk | grep -q "launchable-activity: name='org.telegram.ui.LaunchActivity'"
+
+          echo "[v25][SMOKE_TEST] Dumping badging:"
+          BADGING_OUT=$("$BUILD_TOOLS_DIR/aapt2" dump badging /tmp/axml_test/test_signed.apk)
+          echo "$BADGING_OUT"
+          echo "$BADGING_OUT" | grep "package: name='com.alexey.notesclient'"
+          echo "$BADGING_OUT" | grep "launchable-activity: name='org.telegram.ui.LaunchActivity'"
           "$BUILD_TOOLS_DIR/apksigner" verify /tmp/axml_test/test_signed.apk
-          echo "[v24][SMOKE_TEST] Binary AXML repack + zipalign + apksigner verified in 2 seconds!"
+          echo "[v25][SMOKE_TEST] Binary AXML repack + zipalign + apksigner verified in 2 seconds!"
 
       - name: Prepare Local Whisper Russian Model
         run: |
@@ -280,33 +301,33 @@ jobs:
 
           if not os.path.exists(model_path):
               try:
-                  print("[v24][WHISPER] Downloading Russian-capable local Whisper model (ggml-small-q5_1.bin)...")
+                  print("[v25][WHISPER] Downloading Russian-capable local Whisper model (ggml-small-q5_1.bin)...")
                   req = urllib.request.Request(model_url, headers={"User-Agent": "Mozilla/5.0"})
                   with urllib.request.urlopen(req, timeout=120) as resp, open(model_path, "wb") as out:
                       out.write(resp.read())
-                  print(f"[v24][WHISPER] Downloaded model to {model_path} ({os.path.getsize(model_path)} bytes)")
+                  print(f"[v25][WHISPER] Downloaded model to {model_path} ({os.path.getsize(model_path)} bytes)")
               except Exception as e:
-                  print(f"[v24][WHISPER][WARN] Could not pre-download Whisper model during build ({e}).")
+                  print(f"[v25][WHISPER][WARN] Could not pre-download Whisper model during build ({e}).")
           else:
-              print(f"[v24][WHISPER] Model already present at {model_path} ({os.path.getsize(model_path)} bytes)")
+              print(f"[v25][WHISPER] Model already present at {model_path} ({os.path.getsize(model_path)} bytes)")
           EOF
 
-      - name: Apply Stealth, Anti-Delete v24 (Deep ApplicationId + Binary AXML Guarantee + Full Delete Intercept), Secret Media, Local RU Whisper & Ghost Mode
+      - name: Apply Stealth, Anti-Delete v25 (Deep ApplicationId + Binary AXML Guarantee + Full Delete Intercept), Secret Media, Local RU Whisper & Ghost Mode
         env:
           RAW_API_ID: ${{ secrets.TG_API_ID }}
           RAW_API_HASH: ${{ secrets.TG_API_HASH }}
           NEW_PKG: "com.alexey.notesclient"
           NEW_NAME: "Notes"
         run: |
-          mkdir -p v24_diagnostics
-          echo "=== PRE-PATCH DIAGNOSTIC: WHERE IS org.telegram.messenger IN CONFIGS ===" | tee v24_diagnostics/pkg_sources.log
-          grep -rnE "applicationId|namespace|package=|org\.telegram\.messenger" TMessagesProj_App/ TMessagesProj/config/ build.gradle* settings.gradle* gradle.properties 2>/dev/null | head -n 140 | tee -a v24_diagnostics/pkg_sources.log || true
+          mkdir -p v25_diagnostics
+          echo "=== PRE-PATCH DIAGNOSTIC: WHERE IS org.telegram.messenger IN CONFIGS ===" | tee v25_diagnostics/pkg_sources.log
+          grep -rnE "applicationId|namespace|package=|org\.telegram\.messenger" TMessagesProj_App/ TMessagesProj/config/ build.gradle* settings.gradle* gradle.properties 2>/dev/null | head -n 140 | tee -a v25_diagnostics/pkg_sources.log || true
 
-          python3 - << 'EOF' | tee v24_diagnostics/patch_report.log
+          python3 - << 'EOF' | tee v25_diagnostics/patch_report.log
           import os, re, glob, json, copy, sys
 
           def diag(tag, msg):
-              print(f"[v24][{tag}] {msg}", flush=True)
+              print(f"[v25][{tag}] {msg}", flush=True)
 
           def find_matching_brace(text, open_brace_idx):
               depth = 0
@@ -430,7 +451,7 @@ jobs:
           new_pkg = os.environ.get("NEW_PKG", "com.alexey.notesclient").strip()
           new_name = os.environ.get("NEW_NAME", "Notes").strip()
 
-          diag("DIAG", f"Workflow version: v24 | target pkg={new_pkg} | name={new_name}")
+          diag("DIAG", f"Workflow version: v25 | target pkg={new_pkg} | name={new_name}")
 
           # 0. Maven Central Mirror fallback to avoid HTTP 429
           mirror_snippet = 'maven { url "https://maven-central.storage-download.googleapis.com/maven2" }\n        mavenCentral()'
@@ -543,7 +564,7 @@ jobs:
               return ag_text
 
           agp8_groovy_hook = f"""
-          // NOTES_AGP8_ONVARIANTS_PKG_V24
+          // NOTES_AGP8_ONVARIANTS_PKG_V25
           android {{
               defaultConfig {{
                   applicationId "{new_pkg}"
@@ -618,7 +639,7 @@ jobs:
                                           patched = patched.replace('org.telegram.messenger.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION', '{new_pkg}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION')
                                           if (patched != txt) {{
                                               mf.setText(patched, "UTF-8")
-                                              println("[v24][TASKGRAPH_REWRITE] Updated " + mf.absolutePath + " during " + t.name)
+                                              println("[v25][TASKGRAPH_REWRITE] Updated " + mf.absolutePath + " during " + t.name)
                                           }}
                                       }}
                                   }}
@@ -631,7 +652,7 @@ jobs:
           """
 
           agp8_kts_hook = f"""
-          // NOTES_AGP8_ONVARIANTS_PKG_V24
+          // NOTES_AGP8_ONVARIANTS_PKG_V25
           android {{
               defaultConfig {{
                   applicationId = "{new_pkg}"
@@ -681,7 +702,7 @@ jobs:
                                           patched = patched.replace("org.telegram.messenger.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION", "{new_pkg}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
                                           if (patched != txt) {{
                                               mf.writeText(patched, Charsets.UTF_8)
-                                              println("[v24][TASKGRAPH_REWRITE] Updated " + mf.absolutePath + " during " + t.name)
+                                              println("[v25][TASKGRAPH_REWRITE] Updated " + mf.absolutePath + " during " + t.name)
                                           }}
                                       }}
                                   }}
@@ -696,17 +717,17 @@ jobs:
           if os.path.exists(app_gradle_groovy):
               with open(app_gradle_groovy, "r", encoding="utf-8") as f:
                   ag = patch_groovy_build_file(f.read(), new_pkg)
-              if "NOTES_AGP8_ONVARIANTS_PKG_V24" not in ag:
+              if "NOTES_AGP8_ONVARIANTS_PKG_V25" not in ag:
                   with open(app_gradle_groovy, "w", encoding="utf-8") as f:
                       f.write(ag + "\n" + agp8_groovy_hook)
-                  diag("APP_GRADLE", f"Injected v24 taskGraph manifest+packaging hook into {app_gradle_groovy}")
+                  diag("APP_GRADLE", f"Injected v25 taskGraph manifest+packaging hook into {app_gradle_groovy}")
           elif os.path.exists(app_gradle_kts):
               with open(app_gradle_kts, "r", encoding="utf-8") as f:
                   ag = f.read()
-              if "NOTES_AGP8_ONVARIANTS_PKG_V24" not in ag:
+              if "NOTES_AGP8_ONVARIANTS_PKG_V25" not in ag:
                   with open(app_gradle_kts, "w", encoding="utf-8") as f:
                       f.write(ag + "\n" + agp8_kts_hook)
-                  diag("APP_GRADLE", f"Injected v24 taskGraph manifest+packaging hook into {app_gradle_kts}")
+                  diag("APP_GRADLE", f"Injected v25 taskGraph manifest+packaging hook into {app_gradle_kts}")
 
           # 4. google-services.json
           for gs_path in glob.glob("**/google-services.json", recursive=True):
@@ -2530,7 +2551,7 @@ jobs:
               if patched != txt:
                   with open(mf, "w", encoding="utf-8") as f:
                       f.write(patched)
-                  print(f"[v24][GATE_REWRITE] Updated {mf}")
+                  print(f"[v25][GATE_REWRITE] Updated {mf}")
               with open(mf, "r", encoding="utf-8") as f:
                   final_txt = f.read()
               assert f'package="{pkg}"' in final_txt, f"Package not found in {mf}"
@@ -2565,18 +2586,18 @@ jobs:
           echo "Detected APK package: $PKG_ACTUAL"
 
           if [ "$PKG_ACTUAL" != "com.alexey.notesclient" ]; then
-            echo "[v24][APK_REPACK] Package mismatch ($PKG_ACTUAL != com.alexey.notesclient). Applying binary AXML repack + zipalign + apksigner..."
-            rm -rf v24_repack_work
-            mkdir -p v24_repack_work
-            python3 /tmp/axml_pkg_patcher.py "$APK_PATH" v24_repack_work/unsigned.apk "$PKG_ACTUAL" "com.alexey.notesclient"
-            "$ZIPALIGN" -f -p 4 v24_repack_work/unsigned.apk v24_repack_work/aligned.apk
+            echo "[v25][APK_REPACK] Package mismatch ($PKG_ACTUAL != com.alexey.notesclient). Applying binary AXML repack + zipalign + apksigner..."
+            rm -rf v25_repack_work
+            mkdir -p v25_repack_work
+            python3 /tmp/axml_pkg_patcher.py "$APK_PATH" v25_repack_work/unsigned.apk "$PKG_ACTUAL" "com.alexey.notesclient"
+            "$ZIPALIGN" -f -p 4 v25_repack_work/unsigned.apk v25_repack_work/aligned.apk
             "$APKSIGNER" sign \
-              --ks "TMessagesProj/my_telegram.jks" \
+              --ks "$EFFECTIVE_KS_PATH" \
               --ks-key-alias "$EFFECTIVE_KEY_ALIAS" \
               --ks-pass "pass:$EFFECTIVE_STORE_PASS" \
               --key-pass "pass:$EFFECTIVE_KEY_PASS" \
               --out "$APK_PATH" \
-              v24_repack_work/aligned.apk
+              v25_repack_work/aligned.apk
           fi
 
           "$AAPT" dump badging "$APK_PATH" | head -n 30
@@ -2586,11 +2607,11 @@ jobs:
           "$AAPT" dump badging "$APK_PATH" | grep -q "launchable-activity:"
           "$APKSIGNER" verify --verbose --print-certs "$APK_PATH"
 
-      - name: Upload APK & v24 Diagnostics
+      - name: Upload APK & v25 Diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: NotesClient-arm64-v24
+          name: NotesClient-arm64-v25
           path: |
             TMessagesProj_App/build/outputs/apk/**/*.apk
-            v24_diagnostics/
+            v25_diagnostics/
