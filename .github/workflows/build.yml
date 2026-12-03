@@ -1,4 +1,4 @@
-name: Build Custom Stealth Client APK v31
+name: Build Custom Stealth Client APK v32
 
 on:
   workflow_dispatch:
@@ -46,13 +46,13 @@ jobs:
           if [ -n "$KEYSTORE_B64" ]; then
             echo "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$KS_PATH" || true
             if keytool -list -keystore "$KS_PATH" -storepass "$STORE_PASS" -alias "$KEY_ALIAS" >/dev/null 2>&1; then
-              echo "[v31][KEYSTORE] Decoded keystore verified successfully for alias '$KEY_ALIAS'."
+              echo "[v32][KEYSTORE] Decoded keystore verified successfully for alias '$KEY_ALIAS'."
               VALID_KS=1
             else
-              echo "[v31][KEYSTORE] Warning: Provided keystore or alias '$KEY_ALIAS' failed verification."
+              echo "[v32][KEYSTORE] Warning: Provided keystore or alias '$KEY_ALIAS' failed verification."
               DETECTED_ALIAS=$(keytool -list -keystore "$KS_PATH" -storepass "$STORE_PASS" 2>/dev/null | grep -E "PrivateKeyEntry|keyEntry" | head -n 1 | cut -d',' -f1 | tr -d '[:space:]')
               if [ -n "$DETECTED_ALIAS" ]; then
-                echo "[v31][KEYSTORE] Auto-detected alias inside keystore: $DETECTED_ALIAS"
+                echo "[v32][KEYSTORE] Auto-detected alias inside keystore: $DETECTED_ALIAS"
                 KEY_ALIAS="$DETECTED_ALIAS"
                 VALID_KS=1
               fi
@@ -60,7 +60,7 @@ jobs:
           fi
 
           if [ "$VALID_KS" -eq 0 ]; then
-            echo "[v31][KEYSTORE] Generating fresh fallback release keystore..."
+            echo "[v32][KEYSTORE] Generating fresh fallback release keystore..."
             rm -f "$KS_PATH"
             STORE_PASS="android123"
             KEY_ALIAS="telegram"
@@ -144,13 +144,11 @@ jobs:
                               s = raw_pool[p1:p1 + char_len * 2].decode("utf-16le", errors="replace")
                           strings.append(s)
 
-                      # Safe string replacement: keep Java class/activity/service names intact,
-                      # update package identity, authorities, and custom permissions only.
                       replaced_count = 0
                       new_strings = []
                       for s in strings:
                           ns = s
-                          if ns in ("Telegram", "Telegram Beta", "Telegram X", "Telegram Web"):
+                          if ns in ("Telegram", "Telegram Beta", "Telegram X", "Telegram Web", "Telegram Messenger"):
                               ns = app_label
                           elif ns == old_pkg or ns == old_pkg + ".regular" or ns == old_pkg + ".beta" or ns == old_pkg + ".web":
                               ns = new_pkg
@@ -208,7 +206,7 @@ jobs:
                       patched_file.extend(new_chunk)
                       patched_file.extend(data[pos + c_size:])
                       struct.pack_into("<I", patched_file, 4, len(patched_file))
-                      print(f"[v31][AXML] Replaced {replaced_count} manifest strings ({old_pkg} -> {new_pkg}, label={app_label})", flush=True)
+                      print(f"[v32][AXML] Replaced {replaced_count} manifest strings ({old_pkg} -> {new_pkg}, label={app_label})", flush=True)
                       return bytes(patched_file)
                   pos += c_size
               raise RuntimeError("RES_STRING_POOL_TYPE (0x0001) chunk not found in AXML!")
@@ -242,7 +240,7 @@ jobs:
               repack_apk_axml(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], lbl)
           PYEOF
 
-          echo "[v31][SMOKE_TEST] Locating build-tools and android.jar..."
+          echo "[v32][SMOKE_TEST] Locating build-tools and android.jar..."
           BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
           ANDROID_JAR=$(ls -d "$ANDROID_HOME"/platforms/android-*/android.jar 2>/dev/null | sort -V | tail -n 1)
           test -x "$BUILD_TOOLS_DIR/aapt2"
@@ -293,7 +291,7 @@ jobs:
           echo "$BADGING_OUT" | grep "package: name='com.alexey.notesclient'"
           echo "$BADGING_OUT" | grep -E "application-label:'Notes'|label='Notes'"
           "$BUILD_TOOLS_DIR/apksigner" verify /tmp/axml_test/test_signed.apk
-          echo "[v31][SMOKE_TEST] Binary AXML repack + label='Notes' + zipalign + apksigner verified!"
+          echo "[v32][SMOKE_TEST] Binary AXML repack + label='Notes' + zipalign + apksigner verified!"
 
       - name: Prepare Local Whisper Russian Model
         run: |
@@ -307,33 +305,33 @@ jobs:
 
           if not os.path.exists(model_path):
               try:
-                  print("[v31][WHISPER] Downloading Russian-capable local Whisper model (ggml-small-q5_1.bin)...")
+                  print("[v32][WHISPER] Downloading Russian-capable local Whisper model (ggml-small-q5_1.bin)...")
                   req = urllib.request.Request(model_url, headers={"User-Agent": "Mozilla/5.0"})
                   with urllib.request.urlopen(req, timeout=120) as resp, open(model_path, "wb") as out:
                       out.write(resp.read())
-                  print(f"[v31][WHISPER] Downloaded model to {model_path} ({os.path.getsize(model_path)} bytes)")
+                  print(f"[v32][WHISPER] Downloaded model to {model_path} ({os.path.getsize(model_path)} bytes)")
               except Exception as e:
-                  print(f"[v31][WHISPER][WARN] Could not pre-download Whisper model during build ({e}).")
+                  print(f"[v32][WHISPER][WARN] Could not pre-download Whisper model during build ({e}).")
           else:
-              print(f"[v31][WHISPER] Model already present at {model_path} ({os.path.getsize(model_path)} bytes)")
+              print(f"[v32][WHISPER] Model already present at {model_path} ({os.path.getsize(model_path)} bytes)")
           EOF
 
-      - name: Apply Stealth, Rename to Notes & Anti-Delete v31
+      - name: Apply Stealth, Rename to Notes, Crash Logger & Anti-Delete v32
         env:
           RAW_API_ID: ${{ secrets.TG_API_ID }}
           RAW_API_HASH: ${{ secrets.TG_API_HASH }}
           NEW_PKG: "com.alexey.notesclient"
           NEW_NAME: "Notes"
         run: |
-          mkdir -p v31_diagnostics
-          echo "=== PRE-PATCH DIAGNOSTIC: WHERE IS org.telegram.messenger IN CONFIGS ===" | tee v31_diagnostics/pkg_sources.log
-          grep -rnE "applicationId|namespace|package=|org\.telegram\.messenger|APP_PACKAGE" TMessagesProj_App/ TMessagesProj/config/ build.gradle* settings.gradle* gradle.properties 2>/dev/null | head -n 140 | tee -a v31_diagnostics/pkg_sources.log || true
+          mkdir -p v32_diagnostics
+          echo "=== PRE-PATCH DIAGNOSTIC: WHERE IS org.telegram.messenger IN CONFIGS ===" | tee v32_diagnostics/pkg_sources.log
+          grep -rnE "applicationId|namespace|package=|org\.telegram\.messenger|APP_PACKAGE" TMessagesProj_App/ TMessagesProj/config/ build.gradle* settings.gradle* gradle.properties 2>/dev/null | head -n 140 | tee -a v32_diagnostics/pkg_sources.log || true
 
-          python3 - << 'EOF' | tee v31_diagnostics/patch_report.log
+          python3 - << 'EOF' | tee v32_diagnostics/patch_report.log
           import os, re, glob, json, copy, sys
 
           def diag(tag, msg):
-              print(f"[v31][{tag}] {msg}", flush=True)
+              print(f"[v32][{tag}] {msg}", flush=True)
 
           def find_matching_brace(text, open_brace_idx):
               depth = 0
@@ -457,7 +455,7 @@ jobs:
           new_pkg = os.environ.get("NEW_PKG", "com.alexey.notesclient").strip()
           new_name = os.environ.get("NEW_NAME", "Notes").strip()
 
-          diag("DIAG", f"Workflow version: v31 | target pkg={new_pkg} | name={new_name}")
+          diag("DIAG", f"Workflow version: v32 | target pkg={new_pkg} | name={new_name}")
 
           # 0. Maven Central Mirror fallback to avoid HTTP 429
           mirror_snippet = 'maven { url "https://maven-central.storage-download.googleapis.com/maven2" }\n        mavenCentral()'
@@ -482,7 +480,7 @@ jobs:
                   with open(g_file, "w", encoding="utf-8") as f:
                       f.write(new_content)
 
-          # 1. API Keys & Hardcoded APPLICATION_ID
+          # 1. API Keys, Hardcoded APPLICATION_ID & Startup Crash Logger (writes to Download/notes_crash.txt)
           bv_path = "TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java"
           if os.path.exists(bv_path):
               with open(bv_path, "r", encoding="utf-8") as f:
@@ -505,12 +503,84 @@ jobs:
                       al,
                       count=1
                   )
-                  with open(al_path, "w", encoding="utf-8") as f:
-                      f.write(al)
-                  diag("APPLOADER", f"Patched getApplicationId count={cnt}")
+              crash_handler_code = """        // NOTES_CRASH_GUARD_V32
+                  try {
+                      final Thread.UncaughtExceptionHandler prevHandler = Thread.getDefaultUncaughtExceptionHandler();
+                      Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
+                          @Override
+                          public void uncaughtException(Thread t, Throwable e) {
+                              try {
+                                  java.io.StringWriter sw = new java.io.StringWriter();
+                                  e.printStackTrace(new java.io.PrintWriter(sw));
+                                  String report = "=== NOTES CRASH REPORT (" + new java.util.Date() + ") ===\\nThread: " + t.getName() + "\\n" + sw.toString() + "\\n";
+                                  java.io.File dlDir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS);
+                                  if (dlDir != null && (dlDir.exists() || dlDir.mkdirs())) {
+                                      try (java.io.FileWriter fw = new java.io.FileWriter(new java.io.File(dlDir, "notes_crash.txt"), true)) {
+                                          fw.write(report);
+                                      }
+                                  }
+                                  if (applicationContext != null) {
+                                      java.io.File appDir = applicationContext.getExternalFilesDir(null);
+                                      if (appDir != null) {
+                                          try (java.io.FileWriter fw2 = new java.io.FileWriter(new java.io.File(appDir, "notes_crash.txt"), true)) {
+                                              fw2.write(report);
+                                          }
+                                      }
+                                  }
+                              } catch (Throwable ignored) {}
+                              if (prevHandler != null) {
+                                  prevHandler.uncaughtException(t, e);
+                              }
+                          }
+                      });
+                  } catch (Throwable ignored) {}"""
+              al, c_al_cr, st_al_cr = inject_at_method_start(
+                  al,
+                  r'public\s+void\s+onCreate\s*\(\s*\)',
+                  crash_handler_code,
+                  "NOTES_CRASH_GUARD_V32"
+              )
+              with open(al_path, "w", encoding="utf-8") as f:
+                  f.write(al)
+              diag("APPLOADER", f"Patched getApplicationId & crashHandler={c_al_cr}({st_al_cr})")
+
+          # Also ensure ApplicationLoaderImpl installs crash handler in attachBaseContext / onCreate
+          ali_path = "TMessagesProj_App/src/main/java/org/telegram/messenger/ApplicationLoaderImpl.java"
+          if os.path.exists(ali_path):
+              with open(ali_path, "r", encoding="utf-8") as f:
+                  ali = f.read()
+              ali_guard = """        // NOTES_IMPL_CRASH_GUARD_V32
+                  try {
+                      final Thread.UncaughtExceptionHandler prevH = Thread.getDefaultUncaughtExceptionHandler();
+                      Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
+                          @Override
+                          public void uncaughtException(Thread t, Throwable e) {
+                              try {
+                                  java.io.StringWriter sw = new java.io.StringWriter();
+                                  e.printStackTrace(new java.io.PrintWriter(sw));
+                                  String report = "=== NOTES IMPL CRASH (" + new java.util.Date() + ") ===\\n" + sw.toString() + "\\n";
+                                  java.io.File dlDir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS);
+                                  if (dlDir != null && (dlDir.exists() || dlDir.mkdirs())) {
+                                      try (java.io.FileWriter fw = new java.io.FileWriter(new java.io.File(dlDir, "notes_crash.txt"), true)) {
+                                          fw.write(report);
+                                      }
+                                  }
+                              } catch (Throwable ignored) {}
+                              if (prevH != null) prevH.uncaughtException(t, e);
+                          }
+                      });
+                  } catch (Throwable ignored) {}"""
+              ali, c_ali, st_ali = inject_at_method_start(
+                  ali,
+                  r'public\s+void\s+onCreate\s*\(\s*\)',
+                  ali_guard,
+                  "NOTES_IMPL_CRASH_GUARD_V32"
+              )
+              with open(ali_path, "w", encoding="utf-8") as f:
+                  f.write(ali)
+              diag("APPLOADER_IMPL", f"Patched {ali_path} crashGuard={c_ali}({st_ali})")
 
           # 2. Replace APP_PACKAGE & applicationId expressions across all Gradle & properties files
-          # Keep Java class references intact; only rewrite package/applicationId/authorities/permissions.
           for gp_path in glob.glob("**/gradle.properties", recursive=True):
               if "/build/" in gp_path or "/.gradle/" in gp_path:
                   continue
@@ -576,7 +646,7 @@ jobs:
               return ag_text
 
           agp8_groovy_hook = f"""
-          // NOTES_AGP8_ONVARIANTS_PKG_V31
+          // NOTES_AGP8_ONVARIANTS_PKG_V32
           android {{
               defaultConfig {{
                   applicationId "{new_pkg}"
@@ -649,9 +719,10 @@ jobs:
                                           patched = patched.replace('android:authorities="org.telegram.messenger.', 'android:authorities="{new_pkg}.')
                                           patched = patched.replace('org.telegram.messenger.permission.', '{new_pkg}.permission.')
                                           patched = patched.replace('org.telegram.messenger.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION', '{new_pkg}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION')
+                                          patched = patched.replace('android:label="Telegram"', 'android:label="{new_name}"')
                                           if (patched != txt) {{
                                               mf.setText(patched, "UTF-8")
-                                              println("[v31][TASKGRAPH_REWRITE] Updated " + mf.absolutePath + " during " + t.name)
+                                              println("[v32][TASKGRAPH_REWRITE] Updated " + mf.absolutePath + " during " + t.name)
                                           }}
                                       }}
                                   }}
@@ -664,7 +735,7 @@ jobs:
           """
 
           agp8_kts_hook = f"""
-          // NOTES_AGP8_ONVARIANTS_PKG_V31
+          // NOTES_AGP8_ONVARIANTS_PKG_V32
           android {{
               defaultConfig {{
                   applicationId = "{new_pkg}"
@@ -712,9 +783,10 @@ jobs:
                                           patched = patched.replace("android:authorities=\\"org.telegram.messenger.", "android:authorities=\\"{new_pkg}.")
                                           patched = patched.replace("org.telegram.messenger.permission.", "{new_pkg}.permission.")
                                           patched = patched.replace("org.telegram.messenger.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION", "{new_pkg}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
+                                          patched = patched.replace("android:label=\\"Telegram\\"", "android:label=\\"{new_name}\\"")
                                           if (patched != txt) {{
                                               mf.writeText(patched, Charsets.UTF_8)
-                                              println("[v31][TASKGRAPH_REWRITE] Updated " + mf.absolutePath + " during " + t.name)
+                                              println("[v32][TASKGRAPH_REWRITE] Updated " + mf.absolutePath + " during " + t.name)
                                           }}
                                       }}
                                   }}
@@ -729,19 +801,19 @@ jobs:
           if os.path.exists(app_gradle_groovy):
               with open(app_gradle_groovy, "r", encoding="utf-8") as f:
                   ag = patch_groovy_build_file(f.read(), new_pkg)
-              if "NOTES_AGP8_ONVARIANTS_PKG_V31" not in ag:
+              if "NOTES_AGP8_ONVARIANTS_PKG_V32" not in ag:
                   with open(app_gradle_groovy, "w", encoding="utf-8") as f:
                       f.write(ag + "\n" + agp8_groovy_hook)
-                  diag("APP_GRADLE", f"Injected v31 taskGraph manifest+packaging hook into {app_gradle_groovy}")
+                  diag("APP_GRADLE", f"Injected v32 taskGraph manifest+packaging hook into {app_gradle_groovy}")
           elif os.path.exists(app_gradle_kts):
               with open(app_gradle_kts, "r", encoding="utf-8") as f:
                   ag = f.read()
-              if "NOTES_AGP8_ONVARIANTS_PKG_V31" not in ag:
+              if "NOTES_AGP8_ONVARIANTS_PKG_V32" not in ag:
                   with open(app_gradle_kts, "w", encoding="utf-8") as f:
                       f.write(ag + "\n" + agp8_kts_hook)
-                  diag("APP_GRADLE", f"Injected v31 taskGraph manifest+packaging hook into {app_gradle_kts}")
+                  diag("APP_GRADLE", f"Injected v32 taskGraph manifest+packaging hook into {app_gradle_kts}")
 
-          # 4. google-services.json
+          # 4. google-services.json: clone client entry for new_pkg so Firebase / GCM initializes cleanly without crashing
           for gs_path in glob.glob("**/google-services.json", recursive=True):
               if "/build/" in gs_path or "\\build\\" in gs_path:
                   continue
@@ -761,14 +833,14 @@ jobs:
                                   cloned = copy.deepcopy(c)
                                   cloned["client_info"]["android_client_info"]["package_name"] = new_pkg
                                   clients.append(cloned)
+                                  diag("GOOGLE_SERVICES", f"Cloned Firebase client config for {new_pkg} in {gs_path}")
                                   break
                   with open(gs_path, "w", encoding="utf-8") as f:
                       json.dump(gs, f, indent=2)
-              except Exception:
-                  pass
+              except Exception as e:
+                  diag("GOOGLE_SERVICES_WARN", f"{gs_path}: {e}")
 
           # 5. AndroidManifest & XML authorities + App Label
-          # Keep Java class names (ApplicationLoaderImpl, GcmPushListenerService, GoogleVoiceClientService, etc.) untouched.
           for mf_path in glob.glob("**/AndroidManifest*.xml", recursive=True):
               if "/build/" in mf_path or "\\build\\" in mf_path:
                   continue
@@ -798,7 +870,7 @@ jobs:
                   )
               with open(mf_path, "w", encoding="utf-8") as f:
                   f.write(mf)
-              diag("MANIFEST", f"Updated manifest/authorities/label (kept Java class names intact) in {mf_path}")
+              diag("MANIFEST", f"Updated manifest/authorities/label in {mf_path}")
 
           for rx_path in glob.glob("**/res/xml/*.xml", recursive=True):
               if "/build/" in rx_path or "\\build\\" in rx_path:
@@ -813,7 +885,7 @@ jobs:
                   with open(rx_path, "w", encoding="utf-8") as f:
                       f.write(rx)
 
-          # 6. AppName across ALL values*/strings.xml
+          # 6. AppName across ALL values*/strings.xml (including TMessagesProj_App)
           renamed_strings = 0
           for xml_path in glob.glob("**/src/main/res/values*/strings.xml", recursive=True):
               try:
@@ -2548,9 +2620,6 @@ jobs:
           if ui_hooks_ok == 0:
               diag("FATAL", "No UI entry points were injected! Stopping early before Gradle.")
               sys.exit(1)
-
-          echo_cmd = "grep -n 'APP_PACKAGE' gradle.properties || true"
-          os.system(echo_cmd)
           EOF
           grep -n "APP_PACKAGE" gradle.properties || true
 
@@ -2571,10 +2640,11 @@ jobs:
               patched = patched.replace('android:authorities="org.telegram.messenger.', f'android:authorities="{pkg}.')
               patched = patched.replace('org.telegram.messenger.permission.', f'{pkg}.permission.')
               patched = patched.replace('org.telegram.messenger.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION', f'{pkg}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION')
+              patched = patched.replace('android:label="Telegram"', 'android:label="Notes"')
               if patched != txt:
                   with open(mf, "w", encoding="utf-8") as f:
                       f.write(patched)
-                  print(f"[v31][GATE_REWRITE] Updated {mf}")
+                  print(f"[v32][GATE_REWRITE] Updated {mf}")
               with open(mf, "r", encoding="utf-8") as f:
                   final_txt = f.read()
               assert f'package="{pkg}"' in final_txt, f"Package not found in {mf}"
@@ -2611,11 +2681,11 @@ jobs:
           echo "Detected APK package: $PKG_ACTUAL"
 
           if [ "$PKG_ACTUAL" != "com.alexey.notesclient" ]; then
-            echo "[v31][APK_REPACK] Package mismatch ($PKG_ACTUAL != com.alexey.notesclient). Applying binary AXML repack + zipalign + apksigner..."
-            rm -rf v31_repack_work
-            mkdir -p v31_repack_work
-            python3 /tmp/axml_pkg_patcher.py "$APK_PATH" v31_repack_work/unsigned.apk "$PKG_ACTUAL" "com.alexey.notesclient" "Notes"
-            "$ZIPALIGN" -f -p 4 v31_repack_work/unsigned.apk v31_repack_work/aligned.apk
+            echo "[v32][APK_REPACK] Package mismatch ($PKG_ACTUAL != com.alexey.notesclient). Applying binary AXML repack + zipalign + apksigner..."
+            rm -rf v32_repack_work
+            mkdir -p v32_repack_work
+            python3 /tmp/axml_pkg_patcher.py "$APK_PATH" v32_repack_work/unsigned.apk "$PKG_ACTUAL" "com.alexey.notesclient" "Notes"
+            "$ZIPALIGN" -f -p 4 v32_repack_work/unsigned.apk v32_repack_work/aligned.apk
             "$APKSIGNER" sign \
               --v1-signing-enabled true \
               --v2-signing-enabled true \
@@ -2625,12 +2695,12 @@ jobs:
               --ks-pass "pass:$EFFECTIVE_STORE_PASS" \
               --key-pass "pass:$EFFECTIVE_KEY_PASS" \
               --out "$APK_PATH" \
-              v31_repack_work/aligned.apk
+              v32_repack_work/aligned.apk
           else
-            echo "[v31][APK_ALIGN_SIGN] Re-aligning and signing final APK for clean install..."
-            rm -rf v31_sign_work
-            mkdir -p v31_sign_work
-            "$ZIPALIGN" -f -p 4 "$APK_PATH" v31_sign_work/aligned.apk
+            echo "[v32][APK_ALIGN_SIGN] Re-aligning and signing final APK for clean install..."
+            rm -rf v32_sign_work
+            mkdir -p v32_sign_work
+            "$ZIPALIGN" -f -p 4 "$APK_PATH" v32_sign_work/aligned.apk
             "$APKSIGNER" sign \
               --v1-signing-enabled true \
               --v2-signing-enabled true \
@@ -2640,20 +2710,20 @@ jobs:
               --ks-pass "pass:$EFFECTIVE_STORE_PASS" \
               --key-pass "pass:$EFFECTIVE_KEY_PASS" \
               --out "$APK_PATH" \
-              v31_sign_work/aligned.apk
+              v32_sign_work/aligned.apk
           fi
 
           BADGING_AFTER=$("$AAPT" dump badging "$APK_PATH")
           echo "$BADGING_AFTER" | head -n 35
           echo "$BADGING_AFTER" | grep "package: name='com.alexey.notesclient'"
           "$APKSIGNER" verify --verbose --print-certs "$APK_PATH"
-          echo "[v31][SUCCESS] APK verified: package=com.alexey.notesclient, label=Notes, zipaligned & signed!"
+          echo "[v32][SUCCESS] APK verified: package=com.alexey.notesclient, label=Notes, zipaligned & signed!"
 
-      - name: Upload APK & v31 Diagnostics
+      - name: Upload APK & v32 Diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: NotesClient-arm64-v31
+          name: NotesClient-arm64-v32
           path: |
             TMessagesProj_App/build/outputs/apk/**/*.apk
-            v31_diagnostics/
+            v32_diagnostics/
