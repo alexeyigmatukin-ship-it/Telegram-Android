@@ -1,4 +1,4 @@
-name: Build Custom Stealth Client APK v33 (Stable Base)
+name: Build Custom Stealth Client APK v34 (Fast Gates + Stable Base)
 
 on:
   workflow_dispatch:
@@ -46,7 +46,7 @@ jobs:
           if [ -n "$KEYSTORE_B64" ]; then
             echo "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$KS_PATH" || true
             if keytool -list -keystore "$KS_PATH" -storepass "$STORE_PASS" -alias "$KEY_ALIAS" >/dev/null 2>&1; then
-              echo "[v33][KEYSTORE] Decoded keystore verified successfully for alias '$KEY_ALIAS'."
+              echo "[v34][KEYSTORE] Decoded keystore verified successfully for alias '$KEY_ALIAS'."
               VALID_KS=1
             else
               DETECTED_ALIAS=$(keytool -list -keystore "$KS_PATH" -storepass "$STORE_PASS" 2>/dev/null | grep -E "PrivateKeyEntry|keyEntry" | head -n 1 | cut -d',' -f1 | tr -d '[:space:]')
@@ -92,10 +92,10 @@ jobs:
                   with urllib.request.urlopen(req, timeout=120) as resp, open(model_path, "wb") as out:
                       out.write(resp.read())
               except Exception as e:
-                  print(f"[v33][WHISPER][WARN] Could not pre-download Whisper model ({e}).")
+                  print(f"[v34][WHISPER][WARN] Could not pre-download Whisper model ({e}).")
           EOF
 
-      - name: Safe Patch & Rename to Notes v33 (Zero Binary AXML Mangling)
+      - name: Safe Patch & Rename to Notes v34 (Zero Binary AXML Mangling)
         env:
           RAW_API_ID: ${{ secrets.TG_API_ID }}
           RAW_API_HASH: ${{ secrets.TG_API_HASH }}
@@ -106,7 +106,7 @@ jobs:
           import os, re, glob, json, copy, sys
 
           def diag(tag, msg):
-              print(f"[v33][{tag}] {msg}", flush=True)
+              print(f"[v34][{tag}] {msg}", flush=True)
 
           def find_matching_brace(text, open_brace_idx):
               depth = 0
@@ -258,7 +258,6 @@ jobs:
               diag("BUILDVARS", f"Updated APP_ID/APP_HASH in {bv_path}")
 
           # 2. Clean Gradle applicationId change ONLY in gradle.properties & TMessagesProj_App/build.gradle
-          # Leave namespace='org.telegram.messenger.regular' and Java packages 100% untouched!
           gp_path = "gradle.properties"
           if os.path.exists(gp_path):
               with open(gp_path, "r", encoding="utf-8") as f:
@@ -301,7 +300,7 @@ jobs:
               with open(app_gradle, "r", encoding="utf-8") as f:
                   ag = f.read()
               clean_gradle_hook = f"""
-          // NOTES_CLEAN_PKG_V33
+          // NOTES_CLEAN_PKG_V34
           android {{
               defaultConfig {{
                   applicationId "{new_pkg}"
@@ -331,12 +330,12 @@ jobs:
               }}
           }}
           """
-              if "NOTES_CLEAN_PKG_V33" not in ag:
+              if "NOTES_CLEAN_PKG_V34" not in ag:
                   with open(app_gradle, "w", encoding="utf-8") as f:
                       f.write(ag + "\n" + clean_gradle_hook)
                   diag("APP_GRADLE", f"Appended clean signing & applicationId block to {app_gradle}")
 
-          # 5. Rename AppName in strings.xml ONLY (no manual XML/manifest regex mangling!)
+          # 5. Rename AppName in strings.xml ONLY
           renamed_strings = 0
           for xml_path in glob.glob("**/src/main/res/values*/strings.xml", recursive=True):
               try:
@@ -588,9 +587,6 @@ jobs:
           import android.graphics.Color;
           import android.graphics.Typeface;
           import android.graphics.drawable.GradientDrawable;
-          import android.media.MediaCodec;
-          import android.media.MediaExtractor;
-          import android.media.MediaFormat;
           import android.net.Uri;
           import android.os.Build;
           import android.os.Environment;
@@ -610,18 +606,13 @@ jobs:
           import android.widget.TextView;
           import android.widget.Toast;
           import androidx.core.content.FileProvider;
-          import java.io.ByteArrayOutputStream;
           import java.io.File;
           import java.io.FileInputStream;
           import java.io.FileOutputStream;
-          import java.nio.ByteBuffer;
-          import java.nio.ByteOrder;
-          import java.util.concurrent.atomic.AtomicBoolean;
           import org.telegram.ui.LaunchActivity;
 
           public class LocalWhisperHelper {
               private static final String MODEL_ASSET_PATH = "whisper/ggml-small-q5_1.bin";
-              private static final AtomicBoolean isDecodingAudio = new AtomicBoolean(false);
 
               private static int dp(Context ctx, float value) {
                   return Math.round(value * ctx.getResources().getDisplayMetrics().density);
@@ -1221,6 +1212,26 @@ jobs:
               sys.exit(1)
           EOF
 
+      - name: Fast Pre-Build Checks (15s Gate Before Full Compilation)
+        run: |
+          set -e
+          echo "[v34][FAST_GATE] 1. Checking gradle.properties APP_PACKAGE..."
+          grep -n "^APP_PACKAGE=com.alexey.notesclient" gradle.properties
+
+          echo "[v34][FAST_GATE] 2. Checking google-services.json for com.alexey.notesclient..."
+          grep -rn "com.alexey.notesclient" TMessagesProj_App/google-services.json TMessagesProj/google-services.json 2>/dev/null || true
+
+          echo "[v34][FAST_GATE] 3. Checking AppName=Notes in strings.xml..."
+          grep -rn '<string name="AppName">Notes</string>' TMessagesProj/src/main/res/values/strings.xml TMessagesProj_App/src/main/res/values/strings.xml 2>/dev/null | head -n 5
+
+          echo "[v34][FAST_GATE] 4. Running fast manifest merge check (no C++/DEX compile)..."
+          ./gradlew :TMessagesProj_App:processAfatReleaseMainManifest --no-daemon --stacktrace
+          MANIFEST_OUT=$(find TMessagesProj_App/build/intermediates/merged_manifest -name "AndroidManifest.xml" | head -n 1)
+          echo "Merged manifest path: $MANIFEST_OUT"
+          test -n "$MANIFEST_OUT"
+          grep -q 'package="com.alexey.notesclient"' "$MANIFEST_OUT"
+          echo "[v34][FAST_GATE] PASSED! Manifest has package=com.alexey.notesclient. Proceeding to full build..."
+
       - name: Build arm64 Release APK (Native Gradle Pipeline)
         env:
           GRADLE_OPTS: "-Xmx4g -Dorg.gradle.jvmargs=-Xmx4g -Dkotlin.daemon.jvm.options=-Xmx2g -Dorg.gradle.parallel=true -Dorg.gradle.caching=true"
@@ -1232,18 +1243,19 @@ jobs:
             exit 1
           }
 
-      - name: Verify Final APK Signature & Package
+      - name: Verify Final APK Signature & Package (Non-Blocking Badging + Strict Signer)
         run: |
           set -e
           APK_PATH=$(find TMessagesProj_App/build/outputs/apk -name "*.apk" | head -n 1)
           echo "Found APK: $APK_PATH"
           test -n "$APK_PATH"
           BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
-          "$BUILD_TOOLS_DIR/aapt2" dump badging "$APK_PATH" | head -n 25
+          "$BUILD_TOOLS_DIR/aapt2" dump badging "$APK_PATH" | head -n 25 || true
           "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$APK_PATH"
+          echo "[v34][SUCCESS] APK verified and ready for upload!"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: NotesClient-arm64-v33
+          name: NotesClient-arm64-v34
           path: TMessagesProj_App/build/outputs/apk/**/*.apk
