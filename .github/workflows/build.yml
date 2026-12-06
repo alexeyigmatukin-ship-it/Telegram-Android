@@ -1,4 +1,4 @@
-name: Build Custom Stealth Client APK v36 (Large-v3-Turbo + Battery-Smart SD8Gen3 + Native TG Premium UI)
+name: Build Custom Stealth Client APK v37 (Large-v3-Turbo + Battery-Smart SD8Gen3 + Native TG Premium UI)
 
 on:
   workflow_dispatch:
@@ -46,7 +46,7 @@ jobs:
           if [ -n "$KEYSTORE_B64" ]; then
             echo "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$KS_PATH" || true
             if keytool -list -keystore "$KS_PATH" -storepass "$STORE_PASS" -alias "$KEY_ALIAS" >/dev/null 2>&1; then
-              echo "[v36][KEYSTORE] Decoded keystore verified successfully for alias '$KEY_ALIAS'."
+              echo "[v37][KEYSTORE] Decoded keystore verified successfully for alias '$KEY_ALIAS'."
               VALID_KS=1
             else
               DETECTED_ALIAS=$(keytool -list -keystore "$KS_PATH" -storepass "$STORE_PASS" 2>/dev/null | grep -E "PrivateKeyEntry|keyEntry" | head -n 1 | cut -d',' -f1 | tr -d '[:space:]')
@@ -79,7 +79,7 @@ jobs:
       - name: Build Native Offline Whisper JNI Engine (arm64-v8a) & Bundle Large-v3-Turbo Model
         run: |
           set -e
-          echo "[v36][WHISPER_NATIVE] Fetching whisper.cpp and building libnoteswhisper.so for arm64-v8a (SD 8 Gen 3 optimized)..."
+          echo "[v37][WHISPER_NATIVE] Fetching whisper.cpp and building libnoteswhisper.so for arm64-v8a (SD 8 Gen 3 optimized)..."
           NDK_DIR=$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -n 1)
           if [ -z "$NDK_DIR" ]; then
             yes | "$ANDROID_HOME"/cmdline-tools/latest/bin/sdkmanager --install "ndk;26.1.10909125" || true
@@ -89,6 +89,17 @@ jobs:
 
           rm -rf /tmp/whisper_build
           git clone --depth 1 https://github.com/ggerganov/whisper.cpp.git /tmp/whisper_build
+
+          mkdir -p /tmp/whisper_build/ggml/src
+          cat << 'GGMLVEREOF' > /tmp/whisper_build/ggml/src/ggml-version.h
+          #ifndef GGML_VERSION_H
+          #define GGML_VERSION_H
+
+          #define GGML_VERSION "0.9.5"
+          #define GGML_COMMIT "custom"
+
+          #endif
+          GGMLVEREOF
 
           mkdir -p /tmp/whisper_jni
           cat << 'CPPEOF' > /tmp/whisper_jni/notes_whisper_jni.cpp
@@ -211,6 +222,8 @@ jobs:
           target_compile_definitions(noteswhisper PRIVATE
               GGML_USE_CPU
               _GNU_SOURCE
+              WHISPER_VERSION="1.7.6"
+              WHISPER_COMMIT="custom"
           )
 
           target_compile_options(noteswhisper PRIVATE
@@ -238,12 +251,12 @@ jobs:
           mkdir -p "$whisper_dir"
           model_path="$whisper_dir/ggml-large-v3-turbo-q5_0.bin"
           if [ ! -f "$model_path" ]; then
-            echo "[v36][WHISPER_MODEL] Downloading flagship quantized model (ggml-large-v3-turbo-q5_0.bin)..."
+            echo "[v37][WHISPER_MODEL] Downloading flagship quantized model (ggml-large-v3-turbo-q5_0.bin)..."
             curl -L --retry 3 -o "$model_path" "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin"
           fi
           ls -lh "$model_path"
 
-      - name: Safe Patch & Battery-Smart Native Telegram Premium Transcription UI Hook v36
+      - name: Safe Patch & Battery-Smart Native Telegram Premium Transcription UI Hook v37
         env:
           RAW_API_ID: ${{ secrets.TG_API_ID }}
           RAW_API_HASH: ${{ secrets.TG_API_HASH }}
@@ -254,7 +267,7 @@ jobs:
           import os, re, glob, json, copy, sys
 
           def diag(tag, msg):
-              print(f"[v36][{tag}] {msg}", flush=True)
+              print(f"[v37][{tag}] {msg}", flush=True)
 
           def inject_at_method_start(src, method_pattern, snippet, marker):
               if marker in src:
@@ -370,7 +383,7 @@ jobs:
               with open(app_gradle, "r", encoding="utf-8") as f:
                   ag = f.read()
               clean_gradle_hook = f"""
-          // NOTES_CLEAN_PKG_V36
+          // NOTES_CLEAN_PKG_V37
           android {{
               defaultConfig {{
                   applicationId "{new_pkg}"
@@ -400,7 +413,7 @@ jobs:
               }}
           }}
           """
-              if "NOTES_CLEAN_PKG_V36" not in ag:
+              if "NOTES_CLEAN_PKG_V37" not in ag:
                   with open(app_gradle, "w", encoding="utf-8") as f:
                       f.write(ag + "\n" + clean_gradle_hook)
                   diag("APP_GRADLE", f"Appended clean signing & applicationId block to {app_gradle}")
@@ -952,22 +965,22 @@ jobs:
       - name: Fast Pre-Build Checks (15s Gate Before Full Compilation)
         run: |
           set -e
-          echo "[v36][FAST_GATE] 1. Checking libnoteswhisper.so & Large-v3-Turbo model asset..."
+          echo "[v37][FAST_GATE] 1. Checking libnoteswhisper.so & Large-v3-Turbo model asset..."
           test -f TMessagesProj/src/main/jniLibs/arm64-v8a/libnoteswhisper.so
           test -f TMessagesProj/src/main/assets/whisper/ggml-large-v3-turbo-q5_0.bin
 
-          echo "[v36][FAST_GATE] 2. Checking gradle.properties APP_PACKAGE..."
+          echo "[v37][FAST_GATE] 2. Checking gradle.properties APP_PACKAGE..."
           grep -n "^APP_PACKAGE=com.alexey.notesclient" gradle.properties
 
-          echo "[v36][FAST_GATE] 3. Checking AppName=Notes in strings.xml..."
+          echo "[v37][FAST_GATE] 3. Checking AppName=Notes in strings.xml..."
           grep -rn '<string name="AppName">Notes</string>' TMessagesProj/src/main/res/values/strings.xml TMessagesProj_App/src/main/res/values/strings.xml 2>/dev/null | head -n 5
 
-          echo "[v36][FAST_GATE] 4. Running fast manifest merge check (no C++/DEX compile)..."
+          echo "[v37][FAST_GATE] 4. Running fast manifest merge check (no C++/DEX compile)..."
           ./gradlew :TMessagesProj_App:processAfatReleaseMainManifest --no-daemon --stacktrace
           MANIFEST_OUT=$(find TMessagesProj_App/build/intermediates/merged_manifest -name "AndroidManifest.xml" | head -n 1)
           test -n "$MANIFEST_OUT"
           grep -q 'package="com.alexey.notesclient"' "$MANIFEST_OUT"
-          echo "[v36][FAST_GATE] PASSED! Proceeding to full build..."
+          echo "[v37][FAST_GATE] PASSED! Proceeding to full build..."
 
       - name: Build arm64 Release APK (Native Gradle Pipeline)
         env:
@@ -989,10 +1002,10 @@ jobs:
           BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
           "$BUILD_TOOLS_DIR/aapt2" dump badging "$APK_PATH" | head -n 25 || true
           "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$APK_PATH"
-          echo "[v36][SUCCESS] APK verified and ready for upload!"
+          echo "[v37][SUCCESS] APK verified and ready for upload!"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: NotesClient-arm64-v36
+          name: NotesClient-arm64-v37
           path: TMessagesProj_App/build/outputs/apk/**/*.apk
