@@ -1,4 +1,4 @@
-name: Build Custom Stealth Client APK v43
+name: Build Custom Stealth Client APK v44
 
 on:
   workflow_dispatch:
@@ -51,7 +51,7 @@ jobs:
           if [ -n "$KEYSTORE_B64" ]; then
             echo "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$KS_PATH" || true
             if keytool -list -keystore "$KS_PATH" -storepass "$STORE_PASS" -alias "$KEY_ALIAS" >/dev/null 2>&1; then
-              echo "[v43][KEYSTORE] Decoded keystore verified successfully for alias '$KEY_ALIAS'."
+              echo "[v44][KEYSTORE] Decoded keystore verified successfully for alias '$KEY_ALIAS'."
               VALID_KS=1
             else
               DETECTED_ALIAS=$(keytool -list -keystore "$KS_PATH" -storepass "$STORE_PASS" 2>/dev/null | grep -E "PrivateKeyEntry|keyEntry" | head -n 1 | cut -d',' -f1 | tr -d '[:space:]')
@@ -81,10 +81,10 @@ jobs:
           echo "EFFECTIVE_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
           echo "EFFECTIVE_KEY_PASS=$KEY_PASS" >> "$GITHUB_ENV"
 
-      - name: Build Native Offline Whisper JNI Engine (arm64-v8a) & Bundle Large-v3-Turbo Model
+      - name: Build Native Offline Whisper JNI Engine (arm64-v8a) & Bundle Full Large-v3-q8_0 Model
         run: |
           set -e
-          echo "[v43][WHISPER_NATIVE] Fetching whisper.cpp and building libnoteswhisper.so for arm64-v8a (SD 8 Gen 3 optimized)..."
+          echo "[v44][WHISPER_NATIVE] Fetching whisper.cpp and building libnoteswhisper.so for arm64-v8a (SD 8 Gen 3 optimized, Beam Search)..."
           NDK_DIR=$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -n 1)
           if [ -z "$NDK_DIR" ]; then
             yes | "$ANDROID_HOME"/cmdline-tools/latest/bin/sdkmanager --install "ndk;26.1.10909125" || true
@@ -146,7 +146,7 @@ jobs:
                   return JNI_FALSE;
               }
               g_loaded_model = pathStr;
-              NW_LOGI("nativeInitModel: model loaded successfully");
+              NW_LOGI("nativeInitModel: full large-v3-q8_0 model loaded successfully");
               return JNI_TRUE;
           }
 
@@ -173,22 +173,31 @@ jobs:
                   NW_LOGE("nativeTranscribePcm: empty samples array");
                   return env->NewStringUTF("");
               }
-              NW_LOGI("nativeTranscribePcm: samples=%d, threads=%d", len, numThreads);
+              NW_LOGI("nativeTranscribePcm: samples=%d, threads=%d (beam_size=5)", len, numThreads);
               std::vector<float> pcm(len);
               env->GetFloatArrayRegion(samplesArray, 0, len, pcm.data());
 
-              struct whisper_full_params wparams = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
+              struct whisper_full_params wparams = whisper_full_default_params(WHISPER_SAMPLING_BEAM_SEARCH);
               wparams.print_realtime = false;
               wparams.print_progress = false;
               wparams.print_timestamps = false;
               wparams.print_special = false;
               wparams.translate = false;
               wparams.language = "ru";
-              wparams.detect_language = true;
-              wparams.n_threads = (numThreads > 0 && numThreads <= 6) ? numThreads : 4;
+              wparams.detect_language = false;
+              wparams.n_threads = (numThreads > 0 && numThreads <= 6) ? numThreads : 5;
               wparams.single_segment = false;
-              wparams.no_context = true;
-              wparams.greedy.best_of = 1;
+              wparams.no_context = false;
+              wparams.beam_search.beam_size = 5;
+              wparams.beam_search.patience = -1.0f;
+              wparams.temperature = 0.0f;
+              wparams.temperature_inc = 0.2f;
+              wparams.entropy_thold = 2.4f;
+              wparams.logprob_thold = -1.0f;
+              wparams.no_speech_thold = 0.6f;
+              wparams.suppress_blank = true;
+              wparams.suppress_nst = true;
+              wparams.initial_prompt = "Привет! Как дела? Расшифровка голосового сообщения на русском языке с правильной пунктуацией, запятыми и точками.";
 
               int status = whisper_full(g_ctx, wparams, pcm.data(), len);
               if (status != 0) {
@@ -259,14 +268,15 @@ jobs:
 
           whisper_dir="TMessagesProj/src/main/assets/whisper"
           mkdir -p "$whisper_dir"
-          model_path="$whisper_dir/ggml-large-v3-turbo-q5_0.bin"
+          rm -f "$whisper_dir/ggml-large-v3-turbo-q5_0.bin" "$whisper_dir/ggml-small-q5_1.bin"
+          model_path="$whisper_dir/ggml-large-v3-q8_0.bin"
           if [ ! -f "$model_path" ]; then
-            echo "[v43][WHISPER_MODEL] Downloading flagship quantized model (ggml-large-v3-turbo-q5_0.bin)..."
-            curl -L --retry 3 -o "$model_path" "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin"
+            echo "[v44][WHISPER_MODEL] Downloading full 32-layer model (ggml-large-v3-q8_0.bin ~1.66 GB)..."
+            curl -L --retry 5 --retry-delay 3 -o "$model_path" "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-q8_0.bin"
           fi
           ls -lh "$model_path"
 
-      - name: Safe Patch & Always-Visible + Unstuck Native Telegram Transcription UI Hook v43 (13.4.x)
+      - name: Safe Patch & Always-Visible + Unstuck Native Telegram Transcription UI Hook v44 (13.4.x)
         env:
           RAW_API_ID: ${{ secrets.TG_API_ID }}
           RAW_API_HASH: ${{ secrets.TG_API_HASH }}
@@ -277,7 +287,7 @@ jobs:
           import os, re, glob, json, copy, sys
 
           def diag(tag, msg):
-              print(f"[v43][{tag}] {msg}", flush=True)
+              print(f"[v44][{tag}] {msg}", flush=True)
 
           def inject_at_method_start(src, method_pattern, snippet, marker):
               if marker in src:
@@ -387,19 +397,22 @@ jobs:
               except Exception as e:
                   diag("GOOGLE_SERVICES_WARN", f"{gs_path}: {e}")
 
-          # 4. Signing & applicationId block in TMessagesProj_App/build.gradle
+          # 4. Signing, no-compress for .bin model & applicationId block in TMessagesProj_App/build.gradle
           app_gradle = "TMessagesProj_App/build.gradle"
           if os.path.exists(app_gradle):
               with open(app_gradle, "r", encoding="utf-8") as f:
                   ag = f.read()
               clean_gradle_hook = f"""
-          // NOTES_CLEAN_PKG_V43
+          // NOTES_CLEAN_PKG_V44
           android {{
               defaultConfig {{
                   applicationId "{new_pkg}"
                   ndk {{
                       abiFilters "arm64-v8a"
                   }}
+              }}
+              aaptOptions {{
+                  noCompress "bin"
               }}
               productFlavors.all {{ flavor ->
                   if (flavor.hasProperty("applicationId")) {{
@@ -423,10 +436,10 @@ jobs:
               }}
           }}
           """
-              if "NOTES_CLEAN_PKG_V43" not in ag:
+              if "NOTES_CLEAN_PKG_V44" not in ag:
                   with open(app_gradle, "w", encoding="utf-8") as f:
                       f.write(ag + "\n" + clean_gradle_hook)
-                  diag("APP_GRADLE", f"Appended clean signing & applicationId block to {app_gradle}")
+                  diag("APP_GRADLE", f"Appended clean signing, noCompress bin & applicationId block to {app_gradle}")
 
           # 5. Rename AppName in strings.xml
           renamed_strings = 0
@@ -445,7 +458,7 @@ jobs:
                   renamed_strings += 1
           diag("APP_NAME", f"Renamed AppName to '{new_name}' in {renamed_strings} strings.xml files")
 
-          # 6. LocalWhisperHelper.java with verbose logcat + unstuck state guarantee
+          # 6. LocalWhisperHelper.java with full ggml-large-v3-q8_0.bin + Beam Search + old model cleanup
           h_dir = "TMessagesProj/src/main/java/org/telegram/messenger"
           os.makedirs(h_dir, exist_ok=True)
           whisper_helper_code = """package org.telegram.messenger;
@@ -481,8 +494,8 @@ jobs:
 
           public class LocalWhisperHelper {
               private static final String TAG = "NotesWhisper";
-              private static final String MODEL_ASSET_PATH = "whisper/ggml-large-v3-turbo-q5_0.bin";
-              private static final String MODEL_FILE_NAME = "ggml-large-v3-turbo-q5_0.bin";
+              private static final String MODEL_ASSET_PATH = "whisper/ggml-large-v3-q8_0.bin";
+              private static final String MODEL_FILE_NAME = "ggml-large-v3-q8_0.bin";
               private static final long IDLE_UNLOAD_DELAY_MS = 45_000L;
 
               private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
@@ -511,7 +524,7 @@ jobs:
                       EXECUTOR.execute(() -> {
                           if (IN_PROGRESS.isEmpty() && modelLoadedInRam) {
                               try {
-                                  Log.i(TAG, "Unloading whisper model from RAM after idle timeout");
+                                  Log.i(TAG, "Unloading full whisper model from RAM after idle timeout");
                                   nativeReleaseModel();
                                   modelLoadedInRam = false;
                               } catch (Throwable t) {
@@ -526,7 +539,7 @@ jobs:
                   try {
                       System.loadLibrary("noteswhisper");
                       nativeLibLoaded = true;
-                      Log.i(TAG, "Loaded native library libnoteswhisper.so");
+                      Log.i(TAG, "Loaded native library libnoteswhisper.so (v44 large-v3-q8_0)");
                   } catch (Throwable t) {
                       Log.e(TAG, "Failed to load libnoteswhisper.so", t);
                       FileLog.e(t);
@@ -544,7 +557,7 @@ jobs:
               }
 
               private static SharedPreferences getCachePrefs() {
-                  return ApplicationLoader.applicationContext.getSharedPreferences("notes_whisper_cache_v3", Context.MODE_PRIVATE);
+                  return ApplicationLoader.applicationContext.getSharedPreferences("notes_whisper_cache_v4_full", Context.MODE_PRIVATE);
               }
 
               private static String makeKey(int account, MessageObject msg) {
@@ -589,11 +602,7 @@ jobs:
               }
 
               public static boolean shouldForceShowButton(MessageObject msg) {
-                  boolean force = isVoiceOrRoundVideo(msg);
-                  if (force) {
-                      Log.d(TAG, "shouldForceShowButton -> true for msgId=" + (msg != null ? msg.getId() : -1));
-                  }
-                  return force;
+                  return isVoiceOrRoundVideo(msg);
               }
 
               public static void resetButtonVisualState(Object buttonOrView) {
@@ -654,21 +663,30 @@ jobs:
                   try {
                       File modelsDir = new File(ctx.getFilesDir(), "whisper_models");
                       if (!modelsDir.exists()) modelsDir.mkdirs();
+
+                      for (String legacyName : new String[]{"ggml-large-v3-turbo-q5_0.bin", "ggml-small-q5_1.bin"}) {
+                          File legacyFile = new File(modelsDir, legacyName);
+                          if (legacyFile.exists()) {
+                              Log.i(TAG, "Deleting legacy model file: " + legacyName);
+                              try { legacyFile.delete(); } catch (Throwable ignored) {}
+                          }
+                      }
+
                       File outFile = new File(modelsDir, MODEL_FILE_NAME);
-                      if (outFile.exists() && outFile.length() > 100L * 1024L * 1024L) {
-                          Log.i(TAG, "Model already extracted: " + outFile.getAbsolutePath() + " (" + outFile.length() + " bytes)");
+                      if (outFile.exists() && outFile.length() > 1400L * 1024L * 1024L) {
+                          Log.i(TAG, "Full model already extracted: " + outFile.getAbsolutePath() + " (" + outFile.length() + " bytes)");
                           return outFile;
                       }
-                      Log.i(TAG, "Extracting asset " + MODEL_ASSET_PATH + " -> " + outFile.getAbsolutePath());
+                      Log.i(TAG, "Extracting full asset " + MODEL_ASSET_PATH + " -> " + outFile.getAbsolutePath());
                       try (InputStream is = ctx.getAssets().open(MODEL_ASSET_PATH);
                            FileOutputStream fos = new FileOutputStream(outFile)) {
-                          byte[] buf = new byte[131072];
+                          byte[] buf = new byte[262144];
                           int r;
                           while ((r = is.read(buf)) != -1) {
                               fos.write(buf, 0, r);
                           }
                       }
-                      Log.i(TAG, "Model extraction finished: exists=" + outFile.exists() + ", size=" + outFile.length());
+                      Log.i(TAG, "Full model extraction finished: exists=" + outFile.exists() + ", size=" + outFile.length());
                       return outFile.exists() ? outFile : null;
                   } catch (Throwable t) {
                       Log.e(TAG, "ensureModelExtracted failed", t);
@@ -696,8 +714,8 @@ jobs:
 
               private static float[] trimLeadingTrailingSilence16k(float[] pcm) {
                   if (pcm == null || pcm.length < 16000) return pcm;
-                  final float threshold = 0.008f;
-                  final int pad = 4000;
+                  final float threshold = 0.006f;
+                  final int pad = 4800;
                   int start = 0;
                   while (start < pcm.length && Math.abs(pcm[start]) < threshold) {
                       start++;
@@ -937,7 +955,7 @@ jobs:
                                   File modelFile = ensureModelExtracted(ctx);
                                   if (modelFile == null || !nativeInitModel(modelFile.getAbsolutePath())) {
                                       Log.e(TAG, "transcribeInNativeUi: nativeInitModel failed");
-                                      finalText = "[Ошибка инициализации локальной модели Whisper]";
+                                      finalText = "[Ошибка инициализации полной модели Whisper]";
                                   } else {
                                       modelLoadedInRam = true;
                                       float[] pcm16k = decodeAudioTo16kMonoFloat(mediaPath);
@@ -945,8 +963,8 @@ jobs:
                                           Log.e(TAG, "transcribeInNativeUi: PCM decode returned empty");
                                           finalText = "[Не удалось декодировать аудиодорожку]";
                                       } else {
-                                          Log.i(TAG, "transcribeInNativeUi: calling nativeTranscribePcm");
-                                          String rawText = nativeTranscribePcm(pcm16k, 4);
+                                          Log.i(TAG, "transcribeInNativeUi: calling nativeTranscribePcm (full large-v3-q8_0, beam_size=5)");
+                                          String rawText = nativeTranscribePcm(pcm16k, 5);
                                           finalText = rawText != null ? rawText.trim() : "";
                                           if (TextUtils.isEmpty(finalText)) {
                                               finalText = "[Речь не распознана]";
@@ -996,7 +1014,7 @@ jobs:
           """
           with open(f"{h_dir}/LocalWhisperHelper.java", "w", encoding="utf-8") as f:
               f.write(whisper_helper_code)
-          diag("WHISPER_JAVA", f"Wrote {h_dir}/LocalWhisperHelper.java (v43 verbose logcat + unstuck button reset)")
+          diag("WHISPER_JAVA", f"Wrote {h_dir}/LocalWhisperHelper.java (v44 full large-v3-q8_0 + Beam Search)")
 
           # 7. Hook Native Telegram 13.4.x Transcribe UI (Force visibility + unstuck tap + logging)
           tb_patched = 0
@@ -1067,22 +1085,22 @@ jobs:
       - name: Fast Pre-Build Checks (15s Gate Before Full Compilation)
         run: |
           set -e
-          echo "[v43][FAST_GATE] 1. Checking libnoteswhisper.so & Large-v3-Turbo model asset..."
+          echo "[v44][FAST_GATE] 1. Checking libnoteswhisper.so & Full Large-v3-q8_0 model asset..."
           test -f TMessagesProj/src/main/jniLibs/arm64-v8a/libnoteswhisper.so
-          test -f TMessagesProj/src/main/assets/whisper/ggml-large-v3-turbo-q5_0.bin
+          test -f TMessagesProj/src/main/assets/whisper/ggml-large-v3-q8_0.bin
 
-          echo "[v43][FAST_GATE] 2. Checking gradle.properties APP_PACKAGE..."
+          echo "[v44][FAST_GATE] 2. Checking gradle.properties APP_PACKAGE..."
           grep -n "^APP_PACKAGE=com.alexey.notesclient" gradle.properties
 
-          echo "[v43][FAST_GATE] 3. Checking AppName=Notes in strings.xml..."
+          echo "[v44][FAST_GATE] 3. Checking AppName=Notes in strings.xml..."
           grep -rn '<string name="AppName">Notes</string>' TMessagesProj/src/main/res/values/strings.xml TMessagesProj_App/src/main/res/values/strings.xml 2>/dev/null | head -n 5
 
-          echo "[v43][FAST_GATE] 4. Running fast manifest merge check (no C++/DEX compile)..."
+          echo "[v44][FAST_GATE] 4. Running fast manifest merge check (no C++/DEX compile)..."
           ./gradlew :TMessagesProj_App:processAfatReleaseMainManifest --no-daemon --stacktrace
           MANIFEST_OUT=$(find TMessagesProj_App/build/intermediates/merged_manifest -name "AndroidManifest.xml" | head -n 1)
           test -n "$MANIFEST_OUT"
           grep -q 'package="com.alexey.notesclient"' "$MANIFEST_OUT"
-          echo "[v43][FAST_GATE] PASSED! Proceeding to full build..."
+          echo "[v44][FAST_GATE] PASSED! Proceeding to full build..."
 
       - name: Build arm64 Release APK (Native Gradle Pipeline)
         env:
@@ -1104,10 +1122,10 @@ jobs:
           BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
           "$BUILD_TOOLS_DIR/aapt2" dump badging "$APK_PATH" | head -n 25 || true
           "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$APK_PATH"
-          echo "[v43][SUCCESS] APK verified and ready for upload!"
+          echo "[v44][SUCCESS] APK verified and ready for upload!"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: NotesClient-arm64-v43
+          name: NotesClient-arm64-v44
           path: TMessagesProj_App/build/outputs/apk/**/*.apk
