@@ -1,4 +1,4 @@
-name: Build Custom Stealth Client APK v42
+name: Build Custom Stealth Client APK v43
 
 on:
   workflow_dispatch:
@@ -13,10 +13,15 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android/sdk/ndk/* /opt/ghc /usr/local/.ghcup /usr/local/share/powershell /usr/local/lib/node_modules || true
           df -h
 
-      - name: Checkout code
+      - name: Checkout code & Sync Submodules (13.4.x)
         uses: actions/checkout@v4
         with:
           submodules: recursive
+
+      - name: Ensure All Submodules Updated Recursively
+        run: |
+          git submodule sync --recursive || true
+          git submodule update --init --recursive || true
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -46,7 +51,7 @@ jobs:
           if [ -n "$KEYSTORE_B64" ]; then
             echo "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$KS_PATH" || true
             if keytool -list -keystore "$KS_PATH" -storepass "$STORE_PASS" -alias "$KEY_ALIAS" >/dev/null 2>&1; then
-              echo "[v42][KEYSTORE] Decoded keystore verified successfully for alias '$KEY_ALIAS'."
+              echo "[v43][KEYSTORE] Decoded keystore verified successfully for alias '$KEY_ALIAS'."
               VALID_KS=1
             else
               DETECTED_ALIAS=$(keytool -list -keystore "$KS_PATH" -storepass "$STORE_PASS" 2>/dev/null | grep -E "PrivateKeyEntry|keyEntry" | head -n 1 | cut -d',' -f1 | tr -d '[:space:]')
@@ -79,7 +84,7 @@ jobs:
       - name: Build Native Offline Whisper JNI Engine (arm64-v8a) & Bundle Large-v3-Turbo Model
         run: |
           set -e
-          echo "[v42][WHISPER_NATIVE] Fetching whisper.cpp and building libnoteswhisper.so for arm64-v8a (SD 8 Gen 3 optimized)..."
+          echo "[v43][WHISPER_NATIVE] Fetching whisper.cpp and building libnoteswhisper.so for arm64-v8a (SD 8 Gen 3 optimized)..."
           NDK_DIR=$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -n 1)
           if [ -z "$NDK_DIR" ]; then
             yes | "$ANDROID_HOME"/cmdline-tools/latest/bin/sdkmanager --install "ndk;26.1.10909125" || true
@@ -93,11 +98,16 @@ jobs:
           mkdir -p /tmp/whisper_jni
           cat << 'CPPEOF' > /tmp/whisper_jni/notes_whisper_jni.cpp
           #include <jni.h>
+          #include <android/log.h>
           #include <string>
           #include <vector>
           #include <cstring>
           #include <mutex>
           #include "whisper.h"
+
+          #define NW_LOG_TAG "NotesWhisperJNI"
+          #define NW_LOGI(...) __android_log_print(ANDROID_LOG_INFO, NW_LOG_TAG, __VA_ARGS__)
+          #define NW_LOGE(...) __android_log_print(ANDROID_LOG_ERROR, NW_LOG_TAG, __VA_ARGS__)
 
           static struct whisper_context * g_ctx = nullptr;
           static std::string g_loaded_model;
@@ -107,14 +117,21 @@ jobs:
           Java_org_telegram_messenger_LocalWhisperHelper_nativeInitModel(JNIEnv * env, jclass clazz, jstring modelPath) {
               std::lock_guard<std::mutex> lock(g_whisper_mutex);
               const char * path = env->GetStringUTFChars(modelPath, nullptr);
-              if (!path) return JNI_FALSE;
+              if (!path) {
+                  NW_LOGE("nativeInitModel: modelPath UTF chars is null");
+                  return JNI_FALSE;
+              }
               std::string pathStr(path);
               env->ReleaseStringUTFChars(modelPath, path);
 
+              NW_LOGI("nativeInitModel: requested model='%s'", pathStr.c_str());
+
               if (g_ctx != nullptr && g_loaded_model == pathStr) {
+                  NW_LOGI("nativeInitModel: model already in RAM");
                   return JNI_TRUE;
               }
               if (g_ctx != nullptr) {
+                  NW_LOGI("nativeInitModel: freeing previous whisper_context");
                   whisper_free(g_ctx);
                   g_ctx = nullptr;
                   g_loaded_model.clear();
@@ -125,9 +142,11 @@ jobs:
               cparams.flash_attn = true;
               g_ctx = whisper_init_from_file_with_params(pathStr.c_str(), cparams);
               if (g_ctx == nullptr) {
+                  NW_LOGE("nativeInitModel: whisper_init_from_file_with_params failed");
                   return JNI_FALSE;
               }
               g_loaded_model = pathStr;
+              NW_LOGI("nativeInitModel: model loaded successfully");
               return JNI_TRUE;
           }
 
@@ -135,6 +154,7 @@ jobs:
           Java_org_telegram_messenger_LocalWhisperHelper_nativeReleaseModel(JNIEnv * env, jclass clazz) {
               std::lock_guard<std::mutex> lock(g_whisper_mutex);
               if (g_ctx != nullptr) {
+                  NW_LOGI("nativeReleaseModel: releasing whisper_context");
                   whisper_free(g_ctx);
                   g_ctx = nullptr;
                   g_loaded_model.clear();
@@ -145,12 +165,15 @@ jobs:
           Java_org_telegram_messenger_LocalWhisperHelper_nativeTranscribePcm(JNIEnv * env, jclass clazz, jfloatArray samplesArray, jint numThreads) {
               std::lock_guard<std::mutex> lock(g_whisper_mutex);
               if (g_ctx == nullptr || samplesArray == nullptr) {
+                  NW_LOGE("nativeTranscribePcm: context or samplesArray is null");
                   return env->NewStringUTF("");
               }
               jsize len = env->GetArrayLength(samplesArray);
               if (len <= 0) {
+                  NW_LOGE("nativeTranscribePcm: empty samples array");
                   return env->NewStringUTF("");
               }
+              NW_LOGI("nativeTranscribePcm: samples=%d, threads=%d", len, numThreads);
               std::vector<float> pcm(len);
               env->GetFloatArrayRegion(samplesArray, 0, len, pcm.data());
 
@@ -167,18 +190,22 @@ jobs:
               wparams.no_context = true;
               wparams.greedy.best_of = 1;
 
-              if (whisper_full(g_ctx, wparams, pcm.data(), len) != 0) {
+              int status = whisper_full(g_ctx, wparams, pcm.data(), len);
+              if (status != 0) {
+                  NW_LOGE("nativeTranscribePcm: whisper_full failed with code %d", status);
                   return env->NewStringUTF("");
               }
 
               std::string result;
               int n_segments = whisper_full_n_segments(g_ctx);
+              NW_LOGI("nativeTranscribePcm: segments=%d", n_segments);
               for (int i = 0; i < n_segments; ++i) {
                   const char * text = whisper_full_get_segment_text(g_ctx, i);
                   if (text) {
                       result += text;
                   }
               }
+              NW_LOGI("nativeTranscribePcm: completed, chars=%zu", result.size());
               return env->NewStringUTF(result.c_str());
           }
           CPPEOF
@@ -234,12 +261,12 @@ jobs:
           mkdir -p "$whisper_dir"
           model_path="$whisper_dir/ggml-large-v3-turbo-q5_0.bin"
           if [ ! -f "$model_path" ]; then
-            echo "[v42][WHISPER_MODEL] Downloading flagship quantized model (ggml-large-v3-turbo-q5_0.bin)..."
+            echo "[v43][WHISPER_MODEL] Downloading flagship quantized model (ggml-large-v3-turbo-q5_0.bin)..."
             curl -L --retry 3 -o "$model_path" "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin"
           fi
           ls -lh "$model_path"
 
-      - name: Safe Patch & Battery-Smart Native Telegram Premium Transcription UI Hook v42
+      - name: Safe Patch & Always-Visible + Unstuck Native Telegram Transcription UI Hook v43 (13.4.x)
         env:
           RAW_API_ID: ${{ secrets.TG_API_ID }}
           RAW_API_HASH: ${{ secrets.TG_API_HASH }}
@@ -250,7 +277,7 @@ jobs:
           import os, re, glob, json, copy, sys
 
           def diag(tag, msg):
-              print(f"[v42][{tag}] {msg}", flush=True)
+              print(f"[v43][{tag}] {msg}", flush=True)
 
           def inject_at_method_start(src, method_pattern, snippet, marker):
               if marker in src:
@@ -278,7 +305,7 @@ jobs:
                       pos = abs_end
                       continue
                   marker = f"{marker_prefix}_{count}"
-                  if marker in src[brace_idx:brace_idx + 700]:
+                  if marker in src[brace_idx:brace_idx + 900]:
                       pos = brace_idx + 1
                       continue
                   snippet = snippet_builder(sig, marker)
@@ -323,7 +350,7 @@ jobs:
                   f.write(bv)
               diag("BUILDVARS", f"Updated APP_ID/APP_HASH in {bv_path}")
 
-          # 2. Clean Gradle applicationId in gradle.properties & TMessagesProj_App/build.gradle
+          # 2. Clean Gradle applicationId in gradle.properties
           gp_path = "gradle.properties"
           if os.path.exists(gp_path):
               with open(gp_path, "r", encoding="utf-8") as f:
@@ -366,7 +393,7 @@ jobs:
               with open(app_gradle, "r", encoding="utf-8") as f:
                   ag = f.read()
               clean_gradle_hook = f"""
-          // NOTES_CLEAN_PKG_V42
+          // NOTES_CLEAN_PKG_V43
           android {{
               defaultConfig {{
                   applicationId "{new_pkg}"
@@ -396,7 +423,7 @@ jobs:
               }}
           }}
           """
-              if "NOTES_CLEAN_PKG_V42" not in ag:
+              if "NOTES_CLEAN_PKG_V43" not in ag:
                   with open(app_gradle, "w", encoding="utf-8") as f:
                       f.write(ag + "\n" + clean_gradle_hook)
                   diag("APP_GRADLE", f"Appended clean signing & applicationId block to {app_gradle}")
@@ -418,7 +445,7 @@ jobs:
                   renamed_strings += 1
           diag("APP_NAME", f"Renamed AppName to '{new_name}' in {renamed_strings} strings.xml files")
 
-          # 6. LocalWhisperHelper.java
+          # 6. LocalWhisperHelper.java with verbose logcat + unstuck state guarantee
           h_dir = "TMessagesProj/src/main/java/org/telegram/messenger"
           os.makedirs(h_dir, exist_ok=True)
           whisper_helper_code = """package org.telegram.messenger;
@@ -432,9 +459,13 @@ jobs:
           import android.os.Looper;
           import android.os.Process;
           import android.text.TextUtils;
+          import android.util.Log;
+          import android.view.View;
           import java.io.File;
           import java.io.FileOutputStream;
           import java.io.InputStream;
+          import java.lang.reflect.Field;
+          import java.lang.reflect.Method;
           import java.nio.ByteBuffer;
           import java.nio.ByteOrder;
           import java.util.ArrayList;
@@ -449,6 +480,7 @@ jobs:
           import java.util.concurrent.ThreadFactory;
 
           public class LocalWhisperHelper {
+              private static final String TAG = "NotesWhisper";
               private static final String MODEL_ASSET_PATH = "whisper/ggml-large-v3-turbo-q5_0.bin";
               private static final String MODEL_FILE_NAME = "ggml-large-v3-turbo-q5_0.bin";
               private static final long IDLE_UNLOAD_DELAY_MS = 45_000L;
@@ -479,9 +511,12 @@ jobs:
                       EXECUTOR.execute(() -> {
                           if (IN_PROGRESS.isEmpty() && modelLoadedInRam) {
                               try {
+                                  Log.i(TAG, "Unloading whisper model from RAM after idle timeout");
                                   nativeReleaseModel();
                                   modelLoadedInRam = false;
-                              } catch (Throwable ignored) {}
+                              } catch (Throwable t) {
+                                  Log.e(TAG, "Error unloading whisper model", t);
+                              }
                           }
                       });
                   }
@@ -491,7 +526,9 @@ jobs:
                   try {
                       System.loadLibrary("noteswhisper");
                       nativeLibLoaded = true;
+                      Log.i(TAG, "Loaded native library libnoteswhisper.so");
                   } catch (Throwable t) {
+                      Log.e(TAG, "Failed to load libnoteswhisper.so", t);
                       FileLog.e(t);
                       nativeLibLoaded = false;
                   }
@@ -507,7 +544,7 @@ jobs:
               }
 
               private static SharedPreferences getCachePrefs() {
-                  return ApplicationLoader.applicationContext.getSharedPreferences("notes_whisper_cache_v2", Context.MODE_PRIVATE);
+                  return ApplicationLoader.applicationContext.getSharedPreferences("notes_whisper_cache_v3", Context.MODE_PRIVATE);
               }
 
               private static String makeKey(int account, MessageObject msg) {
@@ -551,6 +588,45 @@ jobs:
                   return msg.isVoice() || msg.isRoundVideo();
               }
 
+              public static boolean shouldForceShowButton(MessageObject msg) {
+                  boolean force = isVoiceOrRoundVideo(msg);
+                  if (force) {
+                      Log.d(TAG, "shouldForceShowButton -> true for msgId=" + (msg != null ? msg.getId() : -1));
+                  }
+                  return force;
+              }
+
+              public static void resetButtonVisualState(Object buttonOrView) {
+                  if (buttonOrView == null) return;
+                  MAIN_HANDLER.post(() -> {
+                      try {
+                          if (buttonOrView instanceof View) {
+                              View v = (View) buttonOrView;
+                              v.setPressed(false);
+                              v.setSelected(false);
+                              v.setEnabled(true);
+                          }
+                          Class<?> cls = buttonOrView.getClass();
+                          for (String fname : new String[]{"pressProgress", "loadingProgress", "transcribing", "isLoading", "isPressed", "pressed"}) {
+                              try {
+                                  Field f = cls.getDeclaredField(fname);
+                                  f.setAccessible(true);
+                                  Class<?> ft = f.getType();
+                                  if (ft == float.class) f.setFloat(buttonOrView, 0f);
+                                  else if (ft == boolean.class) f.setBoolean(buttonOrView, false);
+                              } catch (Throwable ignored) {}
+                          }
+                          for (String mname : new String[]{"setLoading", "setTranscribing", "setPressedState", "reset"}) {
+                              try {
+                                  Method m = cls.getDeclaredMethod(mname, boolean.class);
+                                  m.setAccessible(true);
+                                  m.invoke(buttonOrView, false);
+                              } catch (Throwable ignored) {}
+                          }
+                      } catch (Throwable ignored) {}
+                  });
+              }
+
               public static String resolveMediaPath(int account, MessageObject msg) {
                   try {
                       if (msg == null) return null;
@@ -568,7 +644,9 @@ jobs:
                           File f4 = FileLoader.getInstance(account).getPathToAttach(msg.getDocument(), false);
                           if (f4 != null && f4.exists() && f4.canRead() && f4.length() > 0) return f4.getAbsolutePath();
                       }
-                  } catch (Throwable ignored) {}
+                  } catch (Throwable t) {
+                      Log.e(TAG, "resolveMediaPath failed", t);
+                  }
                   return null;
               }
 
@@ -576,14 +654,12 @@ jobs:
                   try {
                       File modelsDir = new File(ctx.getFilesDir(), "whisper_models");
                       if (!modelsDir.exists()) modelsDir.mkdirs();
-                      File oldSmall = new File(modelsDir, "ggml-small-q5_1.bin");
-                      if (oldSmall.exists()) {
-                          try { oldSmall.delete(); } catch (Throwable ignored) {}
-                      }
                       File outFile = new File(modelsDir, MODEL_FILE_NAME);
                       if (outFile.exists() && outFile.length() > 100L * 1024L * 1024L) {
+                          Log.i(TAG, "Model already extracted: " + outFile.getAbsolutePath() + " (" + outFile.length() + " bytes)");
                           return outFile;
                       }
+                      Log.i(TAG, "Extracting asset " + MODEL_ASSET_PATH + " -> " + outFile.getAbsolutePath());
                       try (InputStream is = ctx.getAssets().open(MODEL_ASSET_PATH);
                            FileOutputStream fos = new FileOutputStream(outFile)) {
                           byte[] buf = new byte[131072];
@@ -592,8 +668,10 @@ jobs:
                               fos.write(buf, 0, r);
                           }
                       }
+                      Log.i(TAG, "Model extraction finished: exists=" + outFile.exists() + ", size=" + outFile.length());
                       return outFile.exists() ? outFile : null;
                   } catch (Throwable t) {
+                      Log.e(TAG, "ensureModelExtracted failed", t);
                       FileLog.e(t);
                       return null;
                   }
@@ -643,6 +721,7 @@ jobs:
                   MediaExtractor extractor = null;
                   MediaCodec codec = null;
                   try {
+                      Log.i(TAG, "Decoding audio file: " + filePath);
                       extractor = new MediaExtractor();
                       extractor.setDataSource(filePath);
                       int audioTrack = -1;
@@ -654,7 +733,10 @@ jobs:
                               break;
                           }
                       }
-                      if (audioTrack < 0) return null;
+                      if (audioTrack < 0) {
+                          Log.e(TAG, "No audio track found in " + filePath);
+                          return null;
+                      }
                       extractor.selectTrack(audioTrack);
                       MediaFormat format = extractor.getTrackFormat(audioTrack);
                       String mime = format.getString(MediaFormat.KEY_MIME);
@@ -726,7 +808,10 @@ jobs:
                           }
                       }
 
-                      if (monoBuf.size == 0) return null;
+                      if (monoBuf.size == 0) {
+                          Log.e(TAG, "Decoded 0 PCM samples");
+                          return null;
+                      }
 
                       float[] pcm16k;
                       if (srcSampleRate == 16000) {
@@ -748,8 +833,11 @@ jobs:
                               pcm16k[i] = v0 + frac * (v1 - v0);
                           }
                       }
-                      return trimLeadingTrailingSilence16k(pcm16k);
+                      float[] trimmed = trimLeadingTrailingSilence16k(pcm16k);
+                      Log.i(TAG, "Decoded 16kHz PCM: raw=" + pcm16k.length + ", trimmed=" + trimmed.length);
+                      return trimmed;
                   } catch (Throwable t) {
+                      Log.e(TAG, "decodeAudioTo16kMonoFloat failed", t);
                       FileLog.e(t);
                       return null;
                   } finally {
@@ -765,27 +853,44 @@ jobs:
                           arr.add(msg);
                           NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.replaceMessagesObjects, msg.getDialogId(), arr, false);
                           NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.updateInterfaces, MessagesController.UPDATE_MASK_MESSAGE_TEXT);
-                      } catch (Throwable ignored) {}
+                      } catch (Throwable t) {
+                          Log.e(TAG, "notifyMessageUpdated error", t);
+                      }
                   });
               }
 
               public static boolean transcribeInNativeUi(final int account, final MessageObject msg) {
-                  if (msg == null || msg.messageOwner == null || !isVoiceOrRoundVideo(msg)) {
+                  return transcribeInNativeUi(account, msg, null);
+              }
+
+              public static boolean transcribeInNativeUi(final int account, final MessageObject msg, final Object buttonRef) {
+                  if (msg == null || msg.messageOwner == null) {
+                      Log.w(TAG, "transcribeInNativeUi: msg or messageOwner is null");
+                      resetButtonVisualState(buttonRef);
+                      return false;
+                  }
+                  if (!isVoiceOrRoundVideo(msg)) {
+                      Log.d(TAG, "transcribeInNativeUi: ignored non-voice/non-round message id=" + msg.getId());
+                      resetButtonVisualState(buttonRef);
                       return false;
                   }
                   final String key = makeKey(account, msg);
+                  Log.i(TAG, "transcribeInNativeUi START key=" + key + ", msgId=" + msg.getId());
 
                   String existing = getCachedTranscription(account, msg);
                   if (!TextUtils.isEmpty(existing)) {
+                      Log.i(TAG, "transcribeInNativeUi CACHE HIT key=" + key);
                       msg.messageOwner.voiceTranscription = existing;
                       msg.messageOwner.voiceTranscriptionFinal = true;
                       msg.messageOwner.voiceTranscriptionOpen = !msg.messageOwner.voiceTranscriptionOpen;
                       notifyMessageUpdated(account, msg);
+                      resetButtonVisualState(buttonRef);
                       return true;
                   }
 
                   String path = resolveMediaPath(account, msg);
                   if (TextUtils.isEmpty(path)) {
+                      Log.i(TAG, "transcribeInNativeUi media not yet on disk, requesting high-priority download");
                       try {
                           if (msg.getDocument() != null) {
                               FileLoader.getInstance(account).loadFile(msg.getDocument(), msg, FileLoader.PRIORITY_HIGH, 1);
@@ -797,8 +902,11 @@ jobs:
                   msg.messageOwner.voiceTranscriptionFinal = false;
                   msg.messageOwner.voiceTranscriptionOpen = true;
                   notifyMessageUpdated(account, msg);
+                  resetButtonVisualState(buttonRef);
 
                   if (!IN_PROGRESS.add(key)) {
+                      Log.i(TAG, "transcribeInNativeUi already in progress key=" + key);
+                      resetButtonVisualState(buttonRef);
                       return true;
                   }
 
@@ -813,6 +921,7 @@ jobs:
                       try {
                           Context ctx = ApplicationLoader.applicationContext;
                           if (!nativeLibLoaded) {
+                              Log.e(TAG, "transcribeInNativeUi: nativeLibLoaded is false");
                               finalText = "[Ошибка: нативная библиотека Whisper не загружена]";
                           } else {
                               String mediaPath = null;
@@ -822,17 +931,21 @@ jobs:
                                   Thread.sleep(250);
                               }
                               if (TextUtils.isEmpty(mediaPath)) {
+                                  Log.e(TAG, "transcribeInNativeUi: media file unavailable after wait");
                                   finalText = "[Не удалось загрузить аудиофайл для расшифровки]";
                               } else {
                                   File modelFile = ensureModelExtracted(ctx);
                                   if (modelFile == null || !nativeInitModel(modelFile.getAbsolutePath())) {
+                                      Log.e(TAG, "transcribeInNativeUi: nativeInitModel failed");
                                       finalText = "[Ошибка инициализации локальной модели Whisper]";
                                   } else {
                                       modelLoadedInRam = true;
                                       float[] pcm16k = decodeAudioTo16kMonoFloat(mediaPath);
                                       if (pcm16k == null || pcm16k.length == 0) {
+                                          Log.e(TAG, "transcribeInNativeUi: PCM decode returned empty");
                                           finalText = "[Не удалось декодировать аудиодорожку]";
                                       } else {
+                                          Log.i(TAG, "transcribeInNativeUi: calling nativeTranscribePcm");
                                           String rawText = nativeTranscribePcm(pcm16k, 4);
                                           finalText = rawText != null ? rawText.trim() : "";
                                           if (TextUtils.isEmpty(finalText)) {
@@ -843,14 +956,17 @@ jobs:
                               }
                           }
                       } catch (Throwable t) {
+                          Log.e(TAG, "transcribeInNativeUi worker exception", t);
                           FileLog.e(t);
                           finalText = "[Ошибка локальной расшифровки]";
                       } finally {
                           IN_PROGRESS.remove(key);
                           scheduleIdleModelUnload();
+                          resetButtonVisualState(buttonRef);
                       }
 
                       final String resultText = finalText;
+                      Log.i(TAG, "transcribeInNativeUi DONE key=" + key + ", text='" + resultText + "'");
                       if (!TextUtils.isEmpty(resultText) && !resultText.startsWith("[")) {
                           MEMORY_CACHE.put(key, resultText);
                           try {
@@ -862,12 +978,15 @@ jobs:
                           msg.messageOwner.voiceTranscription = resultText;
                           msg.messageOwner.voiceTranscriptionFinal = true;
                           msg.messageOwner.voiceTranscriptionOpen = true;
+                          resetButtonVisualState(buttonRef);
                           try {
                               ArrayList<MessageObject> arr = new ArrayList<>(1);
                               arr.add(msg);
                               NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.replaceMessagesObjects, msg.getDialogId(), arr, false);
                               NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.updateInterfaces, MessagesController.UPDATE_MASK_MESSAGE_TEXT);
-                          } catch (Throwable ignored) {}
+                          } catch (Throwable t) {
+                              Log.e(TAG, "MAIN_HANDLER notify error", t);
+                          }
                       });
                   });
 
@@ -877,9 +996,9 @@ jobs:
           """
           with open(f"{h_dir}/LocalWhisperHelper.java", "w", encoding="utf-8") as f:
               f.write(whisper_helper_code)
-          diag("WHISPER_JAVA", f"Wrote {h_dir}/LocalWhisperHelper.java (Large-v3-Turbo + Battery-Smart Idle Unload)")
+          diag("WHISPER_JAVA", f"Wrote {h_dir}/LocalWhisperHelper.java (v43 verbose logcat + unstuck button reset)")
 
-          # 7. Hook Native Telegram Premium Transcribe UI
+          # 7. Hook Native Telegram 13.4.x Transcribe UI (Force visibility + unstuck tap + logging)
           tb_patched = 0
           for tb_path in glob.glob("TMessagesProj/src/main/java/**/TranscribeButton.java", recursive=True):
               with open(tb_path, "r", encoding="utf-8") as f:
@@ -887,32 +1006,32 @@ jobs:
 
               tb, c_can = inject_at_all_methods_start(
                   tb,
-                  r'public\s+static\s+boolean\s+canTranscribe\s*\([^)]*\)',
-                  lambda sig, mk: f"        // {mk}\n        if (true) return true;",
+                  r'public\s+static\s+boolean\s+(?:canTranscribe|isAvailable|isTranscribeAvailable)\s*\([^)]*\)',
+                  lambda sig, mk: f"        // {mk}\n        android.util.Log.d(\"NotesWhisperUI\", \"{mk}\");\n        if (true) return true;",
                   "NOTES_CAN_TRANSCRIBE"
               )
               tb, c_show = inject_at_all_methods_start(
                   tb,
-                  r'public\s+static\s+boolean\s+showTranscribe\s*\([^)]*\)',
-                  lambda sig, mk: f"        // {mk}\n        if (true) return true;",
+                  r'public\s+(?:static\s+)?boolean\s+(?:showTranscribe|canShow|shouldShow)\s*\([^)]*\)',
+                  lambda sig, mk: f"        // {mk}\n        android.util.Log.d(\"NotesWhisperUI\", \"{mk}\");\n        if (true) return true;",
                   "NOTES_SHOW_TRANSCRIBE"
               )
               tb, c_tap = inject_at_all_methods_start(
                   tb,
-                  r'(?:public|private|protected)\s+void\s+onTap\s*\([^)]*\)',
-                  lambda sig, mk: f"        // {mk}\n        try {{ if (parent != null && parent.getMessageObject() != null && org.telegram.messenger.LocalWhisperHelper.transcribeInNativeUi(org.telegram.messenger.UserConfig.selectedAccount, parent.getMessageObject())) return; }} catch (Throwable ignored) {{}}",
+                  r'(?:public|private|protected)\s+void\s+(?:onTap|onClick|performClick)\s*\([^)]*\)',
+                  lambda sig, mk: f"        // {mk}\n        try {{ android.util.Log.i(\"NotesWhisperUI\", \"{mk} tap\"); org.telegram.messenger.LocalWhisperHelper.resetButtonVisualState(this); org.telegram.messenger.MessageObject targetMsg = null; try {{ java.lang.reflect.Field pf = this.getClass().getDeclaredField(\"parent\"); pf.setAccessible(true); Object p = pf.get(this); if (p != null) {{ java.lang.reflect.Method gm = p.getClass().getMethod(\"getMessageObject\"); Object mo = gm.invoke(p); if (mo instanceof org.telegram.messenger.MessageObject) targetMsg = (org.telegram.messenger.MessageObject) mo; }} }} catch (Throwable ignored) {{}} if (targetMsg != null && org.telegram.messenger.LocalWhisperHelper.transcribeInNativeUi(org.telegram.messenger.UserConfig.selectedAccount, targetMsg, this)) return; org.telegram.messenger.LocalWhisperHelper.resetButtonVisualState(this); }} catch (Throwable t) {{ android.util.Log.e(\"NotesWhisperUI\", \"{mk} err\", t); org.telegram.messenger.LocalWhisperHelper.resetButtonVisualState(this); }}",
                   "NOTES_NATIVE_TRANSCRIBE_TAP"
               )
               tb, c_pressed = inject_at_all_methods_start(
                   tb,
                   r'public\s+static\s+void\s+transcribePressed\s*\([^)]*\)',
-                  lambda sig, mk: f"        // {mk}\n        try {{ if (messageObject != null && org.telegram.messenger.LocalWhisperHelper.transcribeInNativeUi(org.telegram.messenger.UserConfig.selectedAccount, messageObject)) return; }} catch (Throwable ignored) {{}}",
+                  lambda sig, mk: f"        // {mk}\n        try {{ android.util.Log.i(\"NotesWhisperUI\", \"{mk} pressed\"); if (messageObject != null && org.telegram.messenger.LocalWhisperHelper.transcribeInNativeUi(org.telegram.messenger.UserConfig.selectedAccount, messageObject, null)) return; }} catch (Throwable t) {{ android.util.Log.e(\"NotesWhisperUI\", \"{mk} err\", t); }}",
                   "NOTES_TRANSCRIBE_PRESSED"
               )
               with open(tb_path, "w", encoding="utf-8") as f:
                   f.write(tb)
               tb_patched += (c_can + c_show + c_tap + c_pressed)
-              diag("TRANSCRIBE_BTN", f"Patched {tb_path}: canTranscribe={c_can}, showTranscribe={c_show}, onTap={c_tap}, transcribePressed={c_pressed}")
+              diag("TRANSCRIBE_BTN", f"Patched {tb_path}: can={c_can}, show={c_show}, tap={c_tap}, pressed={c_pressed}")
 
           if tb_patched == 0:
               diag("FATAL", "Could not hook TranscribeButton.java!")
@@ -923,8 +1042,8 @@ jobs:
                   mc = f.read()
               mc, c_mc_tr = inject_at_all_methods_start(
                   mc,
-                  r'public\s+void\s+transcribeAudio\s*\([^)]*\)',
-                  lambda sig, mk: f"        // {mk}\n        try {{ if (messageObject != null && org.telegram.messenger.LocalWhisperHelper.transcribeInNativeUi(currentAccount, messageObject)) return; }} catch (Throwable ignored) {{}}",
+                  r'public\s+void\s+(?:transcribeAudio|requestTranscribe)\s*\([^)]*\)',
+                  lambda sig, mk: f"        // {mk}\n        try {{ android.util.Log.i(\"NotesWhisperUI\", \"{mk} mc\"); if (messageObject != null && org.telegram.messenger.LocalWhisperHelper.transcribeInNativeUi(currentAccount, messageObject, null)) return; }} catch (Throwable t) {{ android.util.Log.e(\"NotesWhisperUI\", \"{mk} err\", t); }}",
                   "NOTES_MC_TRANSCRIBE"
               )
               with open(mc_path, "w", encoding="utf-8") as f:
@@ -948,22 +1067,22 @@ jobs:
       - name: Fast Pre-Build Checks (15s Gate Before Full Compilation)
         run: |
           set -e
-          echo "[v42][FAST_GATE] 1. Checking libnoteswhisper.so & Large-v3-Turbo model asset..."
+          echo "[v43][FAST_GATE] 1. Checking libnoteswhisper.so & Large-v3-Turbo model asset..."
           test -f TMessagesProj/src/main/jniLibs/arm64-v8a/libnoteswhisper.so
           test -f TMessagesProj/src/main/assets/whisper/ggml-large-v3-turbo-q5_0.bin
 
-          echo "[v42][FAST_GATE] 2. Checking gradle.properties APP_PACKAGE..."
+          echo "[v43][FAST_GATE] 2. Checking gradle.properties APP_PACKAGE..."
           grep -n "^APP_PACKAGE=com.alexey.notesclient" gradle.properties
 
-          echo "[v42][FAST_GATE] 3. Checking AppName=Notes in strings.xml..."
+          echo "[v43][FAST_GATE] 3. Checking AppName=Notes in strings.xml..."
           grep -rn '<string name="AppName">Notes</string>' TMessagesProj/src/main/res/values/strings.xml TMessagesProj_App/src/main/res/values/strings.xml 2>/dev/null | head -n 5
 
-          echo "[v42][FAST_GATE] 4. Running fast manifest merge check (no C++/DEX compile)..."
+          echo "[v43][FAST_GATE] 4. Running fast manifest merge check (no C++/DEX compile)..."
           ./gradlew :TMessagesProj_App:processAfatReleaseMainManifest --no-daemon --stacktrace
           MANIFEST_OUT=$(find TMessagesProj_App/build/intermediates/merged_manifest -name "AndroidManifest.xml" | head -n 1)
           test -n "$MANIFEST_OUT"
           grep -q 'package="com.alexey.notesclient"' "$MANIFEST_OUT"
-          echo "[v42][FAST_GATE] PASSED! Proceeding to full build..."
+          echo "[v43][FAST_GATE] PASSED! Proceeding to full build..."
 
       - name: Build arm64 Release APK (Native Gradle Pipeline)
         env:
@@ -985,10 +1104,10 @@ jobs:
           BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
           "$BUILD_TOOLS_DIR/aapt2" dump badging "$APK_PATH" | head -n 25 || true
           "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$APK_PATH"
-          echo "[v42][SUCCESS] APK verified and ready for upload!"
+          echo "[v43][SUCCESS] APK verified and ready for upload!"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: NotesClient-arm64-v42
+          name: NotesClient-arm64-v43
           path: TMessagesProj_App/build/outputs/apk/**/*.apk
