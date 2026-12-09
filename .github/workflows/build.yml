@@ -1,4 +1,4 @@
-name: Build Custom Stealth Client APK v45
+name: Build Custom Stealth Client APK v46
 
 on:
   workflow_dispatch:
@@ -51,7 +51,7 @@ jobs:
           if [ -n "$KEYSTORE_B64" ]; then
             echo "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$KS_PATH" || true
             if keytool -list -keystore "$KS_PATH" -storepass "$STORE_PASS" -alias "$KEY_ALIAS" >/dev/null 2>&1; then
-              echo "[v45][KEYSTORE] Decoded keystore verified successfully for alias '$KEY_ALIAS'."
+              echo "[v46][KEYSTORE] Decoded keystore verified successfully for alias '$KEY_ALIAS'."
               VALID_KS=1
             else
               DETECTED_ALIAS=$(keytool -list -keystore "$KS_PATH" -storepass "$STORE_PASS" 2>/dev/null | grep -E "PrivateKeyEntry|keyEntry" | head -n 1 | cut -d',' -f1 | tr -d '[:space:]')
@@ -84,7 +84,7 @@ jobs:
       - name: Build Native Offline Whisper JNI Engine (arm64-v8a)
         run: |
           set -e
-          echo "[v45][WHISPER_NATIVE] Fetching whisper.cpp and building libnoteswhisper.so for arm64-v8a (SD 8 Gen 3 optimized, Beam Search)..."
+          echo "[v46][WHISPER_NATIVE] Fetching whisper.cpp and building libnoteswhisper.so for arm64-v8a (SD 8 Gen 3 optimized, Beam Search)..."
           NDK_DIR=$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -n 1)
           if [ -z "$NDK_DIR" ]; then
             yes | "$ANDROID_HOME"/cmdline-tools/latest/bin/sdkmanager --install "ndk;26.1.10909125" || true
@@ -267,7 +267,7 @@ jobs:
           cp /tmp/whisper_jni/build/libnoteswhisper.so TMessagesProj_App/src/main/jniLibs/arm64-v8a/
           ls -lh TMessagesProj/src/main/jniLibs/arm64-v8a/libnoteswhisper.so
 
-      - name: Safe Patch & Always-Visible + Unstuck Native Telegram Transcription UI Hook v45 (13.4.x)
+      - name: Safe Patch & Always-Visible + Unstuck Native Telegram Transcription UI Hook v46 (13.4.x)
         env:
           RAW_API_ID: ${{ secrets.TG_API_ID }}
           RAW_API_HASH: ${{ secrets.TG_API_HASH }}
@@ -278,7 +278,7 @@ jobs:
           import os, re, glob, json, copy, sys
 
           def diag(tag, msg):
-              print(f"[v45][{tag}] {msg}", flush=True)
+              print(f"[v46][{tag}] {msg}", flush=True)
 
           def inject_at_method_start(src, method_pattern, snippet, marker):
               if marker in src:
@@ -394,7 +394,7 @@ jobs:
               with open(app_gradle, "r", encoding="utf-8") as f:
                   ag = f.read()
               clean_gradle_hook = f"""
-          // NOTES_CLEAN_PKG_V45
+          // NOTES_CLEAN_PKG_V46
           android {{
               defaultConfig {{
                   applicationId "{new_pkg}"
@@ -427,7 +427,7 @@ jobs:
               }}
           }}
           """
-              if "NOTES_CLEAN_PKG_V45" not in ag:
+              if "NOTES_CLEAN_PKG_V46" not in ag:
                   with open(app_gradle, "w", encoding="utf-8") as f:
                       f.write(ag + "\n" + clean_gradle_hook)
                   diag("APP_GRADLE", f"Appended clean signing, noCompress bin & applicationId block to {app_gradle}")
@@ -530,7 +530,7 @@ jobs:
                   try {
                       System.loadLibrary("noteswhisper");
                       nativeLibLoaded = true;
-                      Log.i(TAG, "Loaded native library libnoteswhisper.so (v45 large-v3-q8_0)");
+                      Log.i(TAG, "Loaded native library libnoteswhisper.so (v46 large-v3-q8_0)");
                   } catch (Throwable t) {
                       Log.e(TAG, "Failed to load libnoteswhisper.so", t);
                       FileLog.e(t);
@@ -548,7 +548,7 @@ jobs:
               }
 
               private static SharedPreferences getCachePrefs() {
-                  return ApplicationLoader.applicationContext.getSharedPreferences("notes_whisper_cache_v5_full", Context.MODE_PRIVATE);
+                  return ApplicationLoader.applicationContext.getSharedPreferences("notes_whisper_cache_v6_full", Context.MODE_PRIVATE);
               }
 
               private static String makeKey(int account, MessageObject msg) {
@@ -1005,7 +1005,7 @@ jobs:
           """
           with open(f"{h_dir}/LocalWhisperHelper.java", "w", encoding="utf-8") as f:
               f.write(whisper_helper_code)
-          diag("WHISPER_JAVA", f"Wrote {h_dir}/LocalWhisperHelper.java (v45 full large-v3-q8_0 + Beam Search)")
+          diag("WHISPER_JAVA", f"Wrote {h_dir}/LocalWhisperHelper.java (v46 full large-v3-q8_0 + Beam Search)")
 
           # 7. Hook Native Telegram 13.4.x Transcribe UI (Force visibility + unstuck tap + logging)
           tb_patched = 0
@@ -1076,25 +1076,42 @@ jobs:
       - name: Download & Strictly Verify Full Large-v3-q8_0 Model (>1.55 GB + GGML Header)
         run: |
           set -e
-          MODEL_URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-q8_0.bin?download=true"
           TMP_MODEL="/tmp/ggml-large-v3-q8_0.bin"
           rm -f "$TMP_MODEL"
 
-          echo "[v45][WHISPER_MODEL] Downloading ggml-large-v3-q8_0.bin (~1.66 GB) with strict fail-fast check..."
-          curl -fL --retry 5 --retry-delay 5 --connect-timeout 30 -o "$TMP_MODEL" "$MODEL_URL"
+          MODEL_URLS=(
+            "https://huggingface.co/adriabama06/whisper-large-v3-ggml/resolve/main/ggml-large-v3-q8_0.bin?download=true"
+            "https://huggingface.co/Pomni/whisper-large-v3-ggml-allquants/resolve/main/ggml-large-v3-q8_0.bin?download=true"
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-q8_0.bin?download=true"
+          )
 
-          ACTUAL_SIZE=$(stat -c%s "$TMP_MODEL" 2>/dev/null || wc -c < "$TMP_MODEL")
-          echo "[v45][WHISPER_MODEL] Downloaded file size: $ACTUAL_SIZE bytes"
-          if [ "$ACTUAL_SIZE" -lt 1550000000 ]; then
-            echo "[v45][FATAL] Model download incomplete or invalid (size=$ACTUAL_SIZE < 1.55 GB)! First 200 bytes:"
-            head -c 200 "$TMP_MODEL" || true
-            exit 1
-          fi
+          DOWNLOADED=0
+          for MODEL_URL in "${MODEL_URLS[@]}"; do
+            echo "[v46][WHISPER_MODEL] Trying mirror: $MODEL_URL"
+            rm -f "$TMP_MODEL"
+            if curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 -o "$TMP_MODEL" "$MODEL_URL"; then
+              ACTUAL_SIZE=$(stat -c%s "$TMP_MODEL" 2>/dev/null || wc -c < "$TMP_MODEL")
+              echo "[v46][WHISPER_MODEL] Downloaded file size: $ACTUAL_SIZE bytes"
+              if [ "$ACTUAL_SIZE" -ge 1550000000 ]; then
+                MAGIC=$(python3 -c 'import sys; d=open(sys.argv[1],"rb").read(4); print(d[::-1].decode("ascii", errors="ignore"))' "$TMP_MODEL")
+                echo "[v46][WHISPER_MODEL] Detected GGML magic: '$MAGIC'"
+                if [ "$MAGIC" = "ggml" ]; then
+                  DOWNLOADED=1
+                  echo "[v46][WHISPER_MODEL] Verified valid 1.66 GB ggml-large-v3-q8_0.bin from $MODEL_URL"
+                  break
+                else
+                  echo "[v46][WARN] Invalid magic '$MAGIC' from $MODEL_URL, trying next mirror..."
+                fi
+              else
+                echo "[v46][WARN] File too small ($ACTUAL_SIZE bytes) from $MODEL_URL, trying next mirror..."
+              fi
+            else
+              echo "[v46][WARN] curl failed for $MODEL_URL, trying next mirror..."
+            fi
+          done
 
-          MAGIC=$(python3 -c 'import sys; d=open(sys.argv[1],"rb").read(4); print(d[::-1].decode("ascii", errors="ignore"))' "$TMP_MODEL")
-          echo "[v45][WHISPER_MODEL] Detected GGML magic: '$MAGIC'"
-          if [ "$MAGIC" != "ggml" ]; then
-            echo "[v45][FATAL] Downloaded file does not have valid GGML header!"
+          if [ "$DOWNLOADED" -ne 1 ]; then
+            echo "[v46][FATAL] Failed to download a valid ggml-large-v3-q8_0.bin (>1.55 GB) from all mirrors!"
             exit 1
           fi
 
@@ -1112,23 +1129,23 @@ jobs:
       - name: Fast Pre-Build Checks (15s Gate Before Full Compilation)
         run: |
           set -e
-          echo "[v45][FAST_GATE] 1. Checking libnoteswhisper.so & Full Large-v3-q8_0 model asset (>1.55 GB)..."
+          echo "[v46][FAST_GATE] 1. Checking libnoteswhisper.so & Full Large-v3-q8_0 model asset (>1.55 GB)..."
           test -f TMessagesProj/src/main/jniLibs/arm64-v8a/libnoteswhisper.so
           test -f TMessagesProj_App/src/main/assets/whisper/ggml-large-v3-q8_0.bin
           test $(stat -c%s TMessagesProj_App/src/main/assets/whisper/ggml-large-v3-q8_0.bin) -ge 1550000000
 
-          echo "[v45][FAST_GATE] 2. Checking gradle.properties APP_PACKAGE..."
+          echo "[v46][FAST_GATE] 2. Checking gradle.properties APP_PACKAGE..."
           grep -n "^APP_PACKAGE=com.alexey.notesclient" gradle.properties
 
-          echo "[v45][FAST_GATE] 3. Checking AppName=Notes in strings.xml..."
+          echo "[v46][FAST_GATE] 3. Checking AppName=Notes in strings.xml..."
           grep -rn '<string name="AppName">Notes</string>' TMessagesProj/src/main/res/values/strings.xml TMessagesProj_App/src/main/res/values/strings.xml 2>/dev/null | head -n 5
 
-          echo "[v45][FAST_GATE] 4. Running fast manifest merge check (no C++/DEX compile)..."
+          echo "[v46][FAST_GATE] 4. Running fast manifest merge check (no C++/DEX compile)..."
           ./gradlew :TMessagesProj_App:processAfatReleaseMainManifest --no-daemon --stacktrace
           MANIFEST_OUT=$(find TMessagesProj_App/build/intermediates/merged_manifest -name "AndroidManifest.xml" | head -n 1)
           test -n "$MANIFEST_OUT"
           grep -q 'package="com.alexey.notesclient"' "$MANIFEST_OUT"
-          echo "[v45][FAST_GATE] PASSED! Proceeding to full build..."
+          echo "[v46][FAST_GATE] PASSED! Proceeding to full build..."
 
       - name: Build arm64 Release APK (Native Gradle Pipeline)
         env:
@@ -1148,9 +1165,9 @@ jobs:
           echo "Found APK: $APK_PATH"
           test -n "$APK_PATH"
           APK_SIZE=$(stat -c%s "$APK_PATH")
-          echo "[v45][VERIFY_APK] Final APK size: $APK_SIZE bytes"
+          echo "[v46][VERIFY_APK] Final APK size: $APK_SIZE bytes"
           if [ "$APK_SIZE" -lt 1600000000 ]; then
-            echo "[v45][FATAL] Final APK size ($APK_SIZE bytes) is too small — model was not packaged into APK!"
+            echo "[v46][FATAL] Final APK size ($APK_SIZE bytes) is too small — model was not packaged into APK!"
             unzip -l "$APK_PATH" | grep -E "whisper|noteswhisper" || true
             exit 1
           fi
@@ -1158,10 +1175,10 @@ jobs:
           BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
           "$BUILD_TOOLS_DIR/aapt2" dump badging "$APK_PATH" | head -n 25 || true
           "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$APK_PATH"
-          echo "[v45][SUCCESS] Full-model APK verified (>1.6 GB) and ready for upload!"
+          echo "[v46][SUCCESS] Full-model APK verified (>1.6 GB) and ready for upload!"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: NotesClient-arm64-v45
+          name: NotesClient-arm64-v46
           path: TMessagesProj_App/build/outputs/apk/**/*.apk
