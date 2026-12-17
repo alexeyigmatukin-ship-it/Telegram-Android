@@ -1,4 +1,4 @@
-name: Build Custom Stealth Client APK v49
+name: Build Custom Stealth Client APK v50
 
 on:
   workflow_dispatch:
@@ -51,7 +51,7 @@ jobs:
           if [ -n "$KEYSTORE_B64" ]; then
             echo "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$KS_PATH" || true
             if keytool -list -keystore "$KS_PATH" -storepass "$STORE_PASS" -alias "$KEY_ALIAS" >/dev/null 2>&1; then
-              echo "[v49][KEYSTORE] Decoded keystore verified successfully for alias '$KEY_ALIAS'."
+              echo "[v50][KEYSTORE] Decoded keystore verified successfully for alias '$KEY_ALIAS'."
               VALID_KS=1
             else
               DETECTED_ALIAS=$(keytool -list -keystore "$KS_PATH" -storepass "$STORE_PASS" 2>/dev/null | grep -E "PrivateKeyEntry|keyEntry" | head -n 1 | cut -d',' -f1 | tr -d '[:space:]')
@@ -84,7 +84,7 @@ jobs:
       - name: Build Native Offline Whisper JNI Engine (arm64-v8a)
         run: |
           set -e
-          echo "[v49][WHISPER_NATIVE] Fetching whisper.cpp and building libnoteswhisper.so for arm64-v8a (SD 8 Gen 3 optimized, Beam Search)..."
+          echo "[v50][WHISPER_NATIVE] Fetching whisper.cpp and building libnoteswhisper.so for arm64-v8a (SD 8 Gen 3 optimized, Beam Search)..."
           NDK_DIR=$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -n 1)
           if [ -z "$NDK_DIR" ]; then
             yes | "$ANDROID_HOME"/cmdline-tools/latest/bin/sdkmanager --install "ndk;26.1.10909125" || true
@@ -267,7 +267,7 @@ jobs:
           cp /tmp/whisper_jni/build/libnoteswhisper.so TMessagesProj_App/src/main/jniLibs/arm64-v8a/
           ls -lh TMessagesProj/src/main/jniLibs/arm64-v8a/libnoteswhisper.so
 
-      - name: Safe Patch & Deep AST-Style Override of 33MB Stock Model & Transcribe Pipeline v49 (13.4.x)
+      - name: Safe Patch & Total Removal of Stock 33MB Neural Model v50 (13.4.x)
         env:
           RAW_API_ID: ${{ secrets.TG_API_ID }}
           RAW_API_HASH: ${{ secrets.TG_API_HASH }}
@@ -278,7 +278,7 @@ jobs:
           import os, re, glob, json, copy, sys
 
           def diag(tag, msg):
-              print(f"[v49][{tag}] {msg}", flush=True)
+              print(f"[v50][{tag}] {msg}", flush=True)
 
           def inject_at_method_start(src, method_pattern, snippet, marker):
               if marker in src:
@@ -394,7 +394,7 @@ jobs:
               with open(app_gradle, "r", encoding="utf-8") as f:
                   ag = f.read()
               clean_gradle_hook = f"""
-          // NOTES_CLEAN_PKG_V49
+          // NOTES_CLEAN_PKG_V50
           android {{
               defaultConfig {{
                   applicationId "{new_pkg}"
@@ -427,7 +427,7 @@ jobs:
               }}
           }}
           """
-              if "NOTES_CLEAN_PKG_V49" not in ag:
+              if "NOTES_CLEAN_PKG_V50" not in ag:
                   with open(app_gradle, "w", encoding="utf-8") as f:
                       f.write(ag + "\n" + clean_gradle_hook)
                   diag("APP_GRADLE", f"Appended clean signing, noCompress bin & applicationId block to {app_gradle}")
@@ -449,7 +449,7 @@ jobs:
                   renamed_strings += 1
           diag("APP_NAME", f"Renamed AppName to '{new_name}' in {renamed_strings} strings.xml files")
 
-          # 6. LocalWhisperHelper.java with full ggml-large-v3-q8_0.bin + eager pre-extraction + Beam Search
+          # 6. LocalWhisperHelper.java (v50: live UI progress + full ggml-large-v3-q8_0.bin + Beam Search + zero silent hangs)
           h_dir = "TMessagesProj/src/main/java/org/telegram/messenger"
           os.makedirs(h_dir, exist_ok=True)
           whisper_helper_code = """package org.telegram.messenger;
@@ -484,17 +484,17 @@ jobs:
           import java.util.concurrent.ThreadFactory;
 
           public class LocalWhisperHelper {
-              private static final String TAG = "NotesWhisper";
+              private static final String TAG = "NOTES_WHISPER_ONLY";
               private static final String MODEL_ASSET_PATH = "whisper/ggml-large-v3-q8_0.bin";
               private static final String MODEL_FILE_NAME = "ggml-large-v3-q8_0.bin";
               private static final long MIN_MODEL_BYTES = 1500L * 1024L * 1024L;
-              private static final long IDLE_UNLOAD_DELAY_MS = 45_000L;
+              private static final long IDLE_UNLOAD_DELAY_MS = 60_000L;
 
               private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
               private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor(new ThreadFactory() {
                   @Override
                   public Thread newThread(Runnable r) {
-                      Thread t = new Thread(r, "NotesWhisperWorker");
+                      Thread t = new Thread(r, "NotesWhisperWorkerV50");
                       t.setPriority(Thread.NORM_PRIORITY - 1);
                       return t;
                   }
@@ -533,7 +533,7 @@ jobs:
                   try {
                       System.loadLibrary("noteswhisper");
                       nativeLibLoaded = true;
-                      Log.i(TAG, "Loaded native library libnoteswhisper.so (v49 large-v3-q8_0)");
+                      Log.i(TAG, "Loaded native library libnoteswhisper.so (v50 large-v3-q8_0)");
                   } catch (Throwable t) {
                       Log.e(TAG, "Failed to load libnoteswhisper.so", t);
                       FileLog.e(t);
@@ -588,7 +588,7 @@ jobs:
               }
 
               private static SharedPreferences getCachePrefs() {
-                  return ApplicationLoader.applicationContext.getSharedPreferences("notes_whisper_cache_v9_full", Context.MODE_PRIVATE);
+                  return ApplicationLoader.applicationContext.getSharedPreferences("notes_whisper_cache_v10_full", Context.MODE_PRIVATE);
               }
 
               private static String makeKey(int account, MessageObject msg) {
@@ -603,7 +603,10 @@ jobs:
               public static String getCachedTranscription(int account, MessageObject msg) {
                   if (msg == null) return null;
                   if (msg.messageOwner != null && !TextUtils.isEmpty(msg.messageOwner.voiceTranscription)) {
-                      return msg.messageOwner.voiceTranscription;
+                      String txt = msg.messageOwner.voiceTranscription;
+                      if (!txt.startsWith("Распознаю речь") && !txt.startsWith("Подготовка полной модели") && !txt.startsWith("Загружаю Large-v3")) {
+                          return txt;
+                      }
                   }
                   String key = makeKey(account, msg);
                   String mem = MEMORY_CACHE.get(key);
@@ -917,15 +920,18 @@ jobs:
                   }
               }
 
-              private static void notifyMessageUpdated(final int account, final MessageObject msg) {
+              private static void updateStatus(final int account, final MessageObject msg, final String statusText, final boolean isFinal) {
                   MAIN_HANDLER.post(() -> {
                       try {
+                          msg.messageOwner.voiceTranscription = statusText;
+                          msg.messageOwner.voiceTranscriptionFinal = isFinal;
+                          msg.messageOwner.voiceTranscriptionOpen = true;
                           ArrayList<MessageObject> arr = new ArrayList<>(1);
                           arr.add(msg);
                           NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.replaceMessagesObjects, msg.getDialogId(), arr, false);
                           NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.updateInterfaces, MessagesController.UPDATE_MASK_MESSAGE_TEXT);
                       } catch (Throwable t) {
-                          Log.e(TAG, "notifyMessageUpdated error", t);
+                          Log.e(TAG, "updateStatus error", t);
                       }
                   });
               }
@@ -954,7 +960,7 @@ jobs:
                       msg.messageOwner.voiceTranscription = existing;
                       msg.messageOwner.voiceTranscriptionFinal = true;
                       msg.messageOwner.voiceTranscriptionOpen = !msg.messageOwner.voiceTranscriptionOpen;
-                      notifyMessageUpdated(account, msg);
+                      updateStatus(account, msg, existing, true);
                       resetButtonVisualState(buttonRef);
                       return true;
                   }
@@ -969,12 +975,12 @@ jobs:
                       } catch (Throwable ignored) {}
                   }
 
-                  msg.messageOwner.voiceTranscription = isFullModelReady()
-                          ? "Расшифровываю (Large-v3)..."
-                          : "Подготовка полной модели Whisper (1.66 ГБ)...";
-                  msg.messageOwner.voiceTranscriptionFinal = false;
-                  msg.messageOwner.voiceTranscriptionOpen = true;
-                  notifyMessageUpdated(account, msg);
+                  updateStatus(
+                          account,
+                          msg,
+                          isFullModelReady() ? "Загружаю Large-v3 в память..." : "Подготовка полной модели Whisper (1.66 ГБ)...",
+                          false
+                  );
                   resetButtonVisualState(buttonRef);
 
                   if (!IN_PROGRESS.add(key)) {
@@ -1013,18 +1019,13 @@ jobs:
                                       finalText = "[Ошибка инициализации полной модели Whisper]";
                                   } else {
                                       modelLoadedInRam = true;
-                                      MAIN_HANDLER.post(() -> {
-                                          if (!msg.messageOwner.voiceTranscriptionFinal) {
-                                              msg.messageOwner.voiceTranscription = "Распознаю речь (Large-v3)...";
-                                              notifyMessageUpdated(account, msg);
-                                          }
-                                      });
+                                      updateStatus(account, msg, "Распознаю речь (Large-v3)...", false);
                                       float[] pcm16k = decodeAudioTo16kMonoFloat(mediaPath);
                                       if (pcm16k == null || pcm16k.length == 0) {
                                           Log.e(TAG, "transcribeInNativeUi: PCM decode returned empty");
                                           finalText = "[Не удалось декодировать аудиодорожку]";
                                       } else {
-                                          Log.i(TAG, "transcribeInNativeUi: calling nativeTranscribePcm (full large-v3-q8_0, beam_size=5)");
+                                          Log.i(TAG, "transcribeInNativeUi: calling nativeTranscribePcm (full large-v3-q8_0, beam_size=5, len=" + pcm16k.length + ")");
                                           String rawText = nativeTranscribePcm(pcm16k, 5);
                                           finalText = rawText != null ? rawText.trim() : "";
                                           if (TextUtils.isEmpty(finalText)) {
@@ -1037,7 +1038,7 @@ jobs:
                       } catch (Throwable t) {
                           Log.e(TAG, "transcribeInNativeUi worker exception", t);
                           FileLog.e(t);
-                          finalText = "[Ошибка локальной расшифровки]";
+                          finalText = "[Ошибка локальной расшифровки: " + t.getClass().getSimpleName() + "]";
                       } finally {
                           IN_PROGRESS.remove(key);
                           scheduleIdleModelUnload();
@@ -1053,20 +1054,7 @@ jobs:
                           } catch (Throwable ignored) {}
                       }
 
-                      MAIN_HANDLER.post(() -> {
-                          msg.messageOwner.voiceTranscription = resultText;
-                          msg.messageOwner.voiceTranscriptionFinal = true;
-                          msg.messageOwner.voiceTranscriptionOpen = true;
-                          resetButtonVisualState(buttonRef);
-                          try {
-                              ArrayList<MessageObject> arr = new ArrayList<>(1);
-                              arr.add(msg);
-                              NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.replaceMessagesObjects, msg.getDialogId(), arr, false);
-                              NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.updateInterfaces, MessagesController.UPDATE_MASK_MESSAGE_TEXT);
-                          } catch (Throwable t) {
-                              Log.e(TAG, "MAIN_HANDLER notify error", t);
-                          }
-                      });
+                      updateStatus(account, msg, resultText, true);
                   });
 
                   return true;
@@ -1075,7 +1063,7 @@ jobs:
           """
           with open(f"{h_dir}/LocalWhisperHelper.java", "w", encoding="utf-8") as f:
               f.write(whisper_helper_code)
-          diag("WHISPER_JAVA", f"Wrote {h_dir}/LocalWhisperHelper.java (v49 full large-v3-q8_0)")
+          diag("WHISPER_JAVA", f"Wrote {h_dir}/LocalWhisperHelper.java (v50 NOTES_WHISPER_ONLY)")
 
           # 6b. Trigger background pre-extraction at app startup in ApplicationLoader.java
           for al_path in glob.glob("TMessagesProj/src/main/java/**/ApplicationLoader.java", recursive=True):
@@ -1098,8 +1086,8 @@ jobs:
                   f.write(al)
               diag("APP_LOADER", f"Patched {al_path}: preExtract={c_al}({st_al})")
 
-          # 7. Discovery & Complete Interception of 13.4.x Transcribe / SpeechRecognition / 33MB Model Downloaders
-          diag("DISCOVERY", "Scanning 13.4.x sources for Transcribe/SpeechRecognition/Whisper classes and 33MB model logic...")
+          # 7. Discovery & Complete Removal of Stock 33MB Neural Model Downloader in 13.4.x
+          diag("DISCOVERY", "Scanning 13.4.x sources to kill stock 33MB speech model completely...")
           candidate_files = []
           for j_path in glob.glob("TMessagesProj/src/main/java/**/*.java", recursive=True):
               if j_path.endswith("LocalWhisperHelper.java"):
@@ -1115,7 +1103,7 @@ jobs:
                   if any(k in os.path.basename(j_path).lower() for k in ["transcribe", "speech", "whisper", "voice"]):
                       diag("CANDIDATE_CLASS", j_path)
 
-          # 7a. Patch TranscribeButton.java thoroughly (handles both standalone button and ChatMessageCell delegate)
+          # 7a. Patch TranscribeButton.java
           tb_patched = 0
           for tb_path in glob.glob("TMessagesProj/src/main/java/**/TranscribeButton.java", recursive=True):
               with open(tb_path, "r", encoding="utf-8") as f:
@@ -1133,14 +1121,13 @@ jobs:
                   lambda sig, mk: f"        // {mk}\n        if (true) return true;",
                   "NOTES_SHOW_TRANSCRIBE"
               )
-              # Hook onTap / onClick / performClick / onTouchEvent release or delegate click
               tb, c_tap = inject_at_all_methods_start(
                   tb,
                   r'(?:public|private|protected)\s+(?:void|boolean)\s+(?:onTap|onClick|performClick)\s*\([^)]*\)',
                   lambda sig, mk: (
                       f"        // {mk}\n"
                       f"        try {{\n"
-                      f"            android.util.Log.i(\"NotesWhisperUI\", \"{mk} hit in TranscribeButton\");\n"
+                      f"            android.util.Log.i(\"NOTES_WHISPER_ONLY\", \"{mk} hit in TranscribeButton\");\n"
                       f"            org.telegram.messenger.LocalWhisperHelper.resetButtonVisualState(this);\n"
                       f"            org.telegram.messenger.MessageObject targetMsg = null;\n"
                       f"            for (Class<?> c = this.getClass(); c != null; c = c.getSuperclass()) {{\n"
@@ -1163,7 +1150,7 @@ jobs:
                       f"            if (targetMsg != null && org.telegram.messenger.LocalWhisperHelper.transcribeInNativeUi(org.telegram.messenger.UserConfig.selectedAccount, targetMsg, this)) {{\n"
                       f"                return{' true' if ' boolean ' in sig else ''};\n"
                       f"            }}\n"
-                      f"        }} catch (Throwable t) {{ android.util.Log.e(\"NotesWhisperUI\", \"{mk} err\", t); }}\n"
+                      f"        }} catch (Throwable t) {{ android.util.Log.e(\"NOTES_WHISPER_ONLY\", \"{mk} err\", t); }}\n"
                   ),
                   "NOTES_NATIVE_TRANSCRIBE_TAP"
               )
@@ -1173,9 +1160,9 @@ jobs:
                   lambda sig, mk: (
                       f"        // {mk}\n"
                       f"        try {{\n"
-                      f"            android.util.Log.i(\"NotesWhisperUI\", \"{mk} pressed in TranscribeButton\");\n"
+                      f"            android.util.Log.i(\"NOTES_WHISPER_ONLY\", \"{mk} pressed in TranscribeButton\");\n"
                       f"            if (messageObject != null && org.telegram.messenger.LocalWhisperHelper.transcribeInNativeUi(org.telegram.messenger.UserConfig.selectedAccount, messageObject, null)) return;\n"
-                      f"        }} catch (Throwable t) {{ android.util.Log.e(\"NotesWhisperUI\", \"{mk} err\", t); }}\n"
+                      f"        }} catch (Throwable t) {{ android.util.Log.e(\"NOTES_WHISPER_ONLY\", \"{mk} err\", t); }}\n"
                   ),
                   "NOTES_TRANSCRIBE_PRESSED"
               )
@@ -1188,7 +1175,7 @@ jobs:
               diag("FATAL", "Could not hook TranscribeButton.java!")
               sys.exit(1)
 
-          # 7b. Intercept ChatMessageCell delegate/click methods when TranscribeButton is tapped inside a message bubble!
+          # 7b. Intercept ChatMessageCell delegate/click methods
           cmc_total = 0
           for cmc_path in glob.glob("TMessagesProj/src/main/java/**/ChatMessageCell.java", recursive=True):
               with open(cmc_path, "r", encoding="utf-8") as f:
@@ -1205,10 +1192,10 @@ jobs:
                   lambda sig, mk: (
                       f"        // {mk}\n"
                       f"        try {{\n"
-                      f"            android.util.Log.i(\"NotesWhisperUI\", \"{mk} in ChatMessageCell\");\n"
+                      f"            android.util.Log.i(\"NOTES_WHISPER_ONLY\", \"{mk} in ChatMessageCell\");\n"
                       f"            org.telegram.messenger.MessageObject mo = getMessageObject();\n"
                       f"            if (mo != null && org.telegram.messenger.LocalWhisperHelper.transcribeInNativeUi(currentAccount, mo, transcribeButton)) return;\n"
-                      f"        }} catch (Throwable t) {{ android.util.Log.e(\"NotesWhisperUI\", \"{mk} err\", t); }}\n"
+                      f"        }} catch (Throwable t) {{ android.util.Log.e(\"NOTES_WHISPER_ONLY\", \"{mk} err\", t); }}\n"
                   ),
                   "NOTES_CMC_TRANSCRIBE"
               )
@@ -1217,7 +1204,7 @@ jobs:
               cmc_total += (c_cmc_set + c_cmc_tr)
               diag("MSG_CELL", f"Patched {cmc_path}: setMessageObject={c_cmc_set}({st_cmc_set}), clickHooks={c_cmc_tr}")
 
-          # 7c. Intercept MessagesController.java (handles both old TL_messages_transcribeAudio and new 13.4.x local speech recognition)
+          # 7c. Intercept MessagesController.java
           mc_total = 0
           for mc_path in glob.glob("TMessagesProj/src/main/java/**/MessagesController.java", recursive=True):
               with open(mc_path, "r", encoding="utf-8") as f:
@@ -1230,9 +1217,9 @@ jobs:
                   return (
                       f"        // {mk}\n"
                       f"        try {{\n"
-                      f"            android.util.Log.i(\"NotesWhisperUI\", \"{mk} in MessagesController\");\n"
+                      f"            android.util.Log.i(\"NOTES_WHISPER_ONLY\", \"{mk} in MessagesController\");\n"
                       f"            if ({var_name} != null && org.telegram.messenger.LocalWhisperHelper.transcribeInNativeUi(currentAccount, {var_name}, null)) return;\n"
-                      f"        }} catch (Throwable t) {{ android.util.Log.e(\"NotesWhisperUI\", \"{mk} err\", t); }}\n"
+                      f"        }} catch (Throwable t) {{ android.util.Log.e(\"NOTES_WHISPER_ONLY\", \"{mk} err\", t); }}\n"
                   )
               mc, c_mc_tr = inject_at_all_methods_start(
                   mc,
@@ -1245,11 +1232,7 @@ jobs:
               mc_total += c_mc_tr
               diag("MSG_CTRL", f"Patched {mc_path}: transcribeMethods={c_mc_tr}")
 
-          # 7d. Global sweep across ALL candidate files:
-          #   1) Any method taking MessageObject whose name contains transcribe / speech / recognize / whisper
-          #   2) Any method taking file path (String) in SpeechRecognition / Transcribe / Whisper controller classes
-          #   3) Any boolean check for model readiness / download state -> return true
-          #   4) Any void download / install / fetch model method in speech/transcribe/whisper classes -> block 33MB download!
+          # 7d. Global sweep: completely disable Telegram's stock 33MB model checks, downloads & dialogs
           stock_hooked = 0
           model_check_bypassed = 0
           dl_blocked = 0
@@ -1263,9 +1246,8 @@ jobs:
                   continue
               orig_jsrc = jsrc
               base_name = os.path.basename(j_path)
-              is_speech_or_transcribe_class = any(k in base_name.lower() for k in ["transcribe", "speech", "whisper", "recognition"])
+              is_speech_or_transcribe_class = any(k in base_name.lower() for k in ["transcribe", "speech", "whisper", "recognition", "model"])
 
-              # Intercept any method with MessageObject parameter in transcribe/speech/chat classes
               def build_mo_hook(sig, mk):
                   m_param = re.search(r'\bMessageObject\s+([a-zA-Z0-9_]+)', sig)
                   if not m_param:
@@ -1275,9 +1257,9 @@ jobs:
                   return (
                       f"        // {mk}\n"
                       f"        try {{\n"
-                      f"            android.util.Log.i(\"NotesWhisperUI\", \"{mk} intercepted {base_name}\");\n"
+                      f"            android.util.Log.i(\"NOTES_WHISPER_ONLY\", \"{mk} intercepted {base_name}\");\n"
                       f"            if ({var_name} != null && org.telegram.messenger.LocalWhisperHelper.isVoiceOrRoundVideo({var_name}) && org.telegram.messenger.LocalWhisperHelper.transcribeInNativeUi(org.telegram.messenger.UserConfig.selectedAccount, {var_name}, null)) {ret_stmt}\n"
-                      f"        }} catch (Throwable t) {{ android.util.Log.e(\"NotesWhisperUI\", \"{mk} err\", t); }}\n"
+                      f"        }} catch (Throwable t) {{ android.util.Log.e(\"NOTES_WHISPER_ONLY\", \"{mk} err\", t); }}\n"
                   )
 
               jsrc, c_mo = inject_at_all_methods_start(
@@ -1288,30 +1270,29 @@ jobs:
               )
               stock_hooked += c_mo
 
-              # Inside dedicated SpeechRecognition / Transcribe / Whisper classes, block stock 33MB model downloads & force ready=true
               if is_speech_or_transcribe_class:
                   jsrc, c_bool = inject_at_all_methods_start(
                       jsrc,
                       r'(?:public|private|protected)\s+(?:static\s+)?boolean\s+(?:is[A-Z][a-zA-Z0-9_]*(?:Downloaded|Ready|Available|Installed|Enabled|Supported)|has[A-Z][a-zA-Z0-9_]*Model|can[A-Z][a-zA-Z0-9_]*(?:Transcribe|Recognize))\s*\([^)]*\)',
-                      lambda sig, mk: f"        // {mk}\n        android.util.Log.d(\"NotesWhisperUI\", \"{mk} force true in {base_name}\");\n        if (true) return true;",
+                      lambda sig, mk: f"        // {mk}\n        android.util.Log.d(\"NOTES_WHISPER_ONLY\", \"{mk} force true in {base_name}\");\n        if (true) return true;",
                       "NOTES_SPEECH_FORCE_READY"
                   )
                   model_check_bypassed += c_bool
 
                   jsrc, c_need = inject_at_all_methods_start(
                       jsrc,
-                      r'(?:public|private|protected)\s+(?:static\s+)?boolean\s+(?:need[A-Z][a-zA-Z0-9_]*|should[A-Z][a-zA-Z0-9_]*Download[a-zA-Z0-9_]*|isDownloading[a-zA-Z0-9_]*)\s*\([^)]*\)',
-                      lambda sig, mk: f"        // {mk}\n        android.util.Log.d(\"NotesWhisperUI\", \"{mk} force false in {base_name}\");\n        if (true) return false;",
+                      r'(?:public|private|protected)\s+(?:static\s+)?boolean\s+(?:need[A-Z][a-zA-Z0-9_]*|should[A-Z][a-zA-Z0-9_]*Download[a-zA-Z0-9_]*|isDownloading[a-zA-Z0-9_]*|show[A-Z][a-zA-Z0-9_]*Download[a-zA-Z0-9_]*)\s*\([^)]*\)',
+                      lambda sig, mk: f"        // {mk}\n        android.util.Log.d(\"NOTES_WHISPER_ONLY\", \"{mk} force false in {base_name}\");\n        if (true) return false;",
                       "NOTES_SPEECH_NO_NEED_DL"
                   )
                   model_check_bypassed += c_need
 
                   jsrc, c_dl = inject_at_all_methods_start(
                       jsrc,
-                      r'(?:public|private|protected)\s+(?:static\s+)?void\s+(?:download|load|fetch|install|init|prepare|showDownload|promptDownload|startDownload)[a-zA-Z0-9_]*\s*\([^)]*\)',
+                      r'(?:public|private|protected)\s+(?:static\s+)?void\s+(?:download|load|fetch|install|init|prepare|showDownload|promptDownload|startDownload|requestDownload|showModelDownload)[a-zA-Z0-9_]*\s*\([^)]*\)',
                       lambda sig, mk: (
                           f"        // {mk}\n"
-                          f"        android.util.Log.i(\"NotesWhisperUI\", \"{mk} blocked stock 33MB download/init in {base_name}\");\n"
+                          f"        android.util.Log.i(\"NOTES_WHISPER_ONLY\", \"{mk} KILLED stock 33MB download/init in {base_name}\");\n"
                           f"        org.telegram.messenger.LocalWhisperHelper.schedulePreExtractOnStartup();\n"
                           f"        if (true) return;"
                       ),
@@ -1324,7 +1305,7 @@ jobs:
                       f.write(jsrc)
                   diag("PATCHED_FILE", f"{j_path} updated")
 
-          diag("HOOK_SUMMARY", f"v49 hooks: tb={tb_patched}, cmc={cmc_total}, mc={mc_total}, globalMo={stock_hooked}, boolBypass={model_check_bypassed}, dlBlocked={dl_blocked}")
+          diag("HOOK_SUMMARY", f"v50 hooks: tb={tb_patched}, cmc={cmc_total}, mc={mc_total}, globalMo={stock_hooked}, boolBypass={model_check_bypassed}, dlBlocked={dl_blocked}")
           EOF
 
       - name: Download & Strictly Verify Full Large-v3-q8_0 Model (>1.55 GB + GGML Header)
@@ -1341,31 +1322,31 @@ jobs:
 
           DOWNLOADED=0
           for MODEL_URL in "${MODEL_URLS[@]}"; do
-            echo "[v49][WHISPER_MODEL] Trying mirror: $MODEL_URL"
+            echo "[v50][WHISPER_MODEL] Trying mirror: $MODEL_URL"
             rm -f "$TMP_MODEL"
             if curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 -o "$TMP_MODEL" "$MODEL_URL"; then
               ACTUAL_SIZE=$(stat -c%s "$TMP_MODEL" 2>/dev/null || wc -c < "$TMP_MODEL")
-              echo "[v49][WHISPER_MODEL] Downloaded file size: $ACTUAL_SIZE bytes"
+              echo "[v50][WHISPER_MODEL] Downloaded file size: $ACTUAL_SIZE bytes"
               if [ "$ACTUAL_SIZE" -ge 1550000000 ]; then
                 MAGIC=$(python3 -c 'import sys; d=open(sys.argv[1],"rb").read(4); print(d[::-1].decode("ascii", errors="ignore"))' "$TMP_MODEL")
-                echo "[v49][WHISPER_MODEL] Detected GGML magic: '$MAGIC'"
+                echo "[v50][WHISPER_MODEL] Detected GGML magic: '$MAGIC'"
                 if [ "$MAGIC" = "ggml" ]; then
                   DOWNLOADED=1
-                  echo "[v49][WHISPER_MODEL] Verified valid 1.66 GB ggml-large-v3-q8_0.bin from $MODEL_URL"
+                  echo "[v50][WHISPER_MODEL] Verified valid 1.66 GB ggml-large-v3-q8_0.bin from $MODEL_URL"
                   break
                 else
-                  echo "[v49][WARN] Invalid magic '$MAGIC' from $MODEL_URL, trying next mirror..."
+                  echo "[v50][WARN] Invalid magic '$MAGIC' from $MODEL_URL, trying next mirror..."
                 fi
               else
-                echo "[v49][WARN] File too small ($ACTUAL_SIZE bytes) from $MODEL_URL, trying next mirror..."
+                echo "[v50][WARN] File too small ($ACTUAL_SIZE bytes) from $MODEL_URL, trying next mirror..."
               fi
             else
-              echo "[v49][WARN] curl failed for $MODEL_URL, trying next mirror..."
+              echo "[v50][WARN] curl failed for $MODEL_URL, trying next mirror..."
             fi
           done
 
           if [ "$DOWNLOADED" -ne 1 ]; then
-            echo "[v49][FATAL] Failed to download a valid ggml-large-v3-q8_0.bin (>1.55 GB) from all mirrors!"
+            echo "[v50][FATAL] Failed to download a valid ggml-large-v3-q8_0.bin (>1.55 GB) from all mirrors!"
             exit 1
           fi
 
@@ -1383,23 +1364,23 @@ jobs:
       - name: Fast Pre-Build Checks (15s Gate Before Full Compilation)
         run: |
           set -e
-          echo "[v49][FAST_GATE] 1. Checking libnoteswhisper.so & Full Large-v3-q8_0 model asset (>1.55 GB)..."
+          echo "[v50][FAST_GATE] 1. Checking libnoteswhisper.so & Full Large-v3-q8_0 model asset (>1.55 GB)..."
           test -f TMessagesProj/src/main/jniLibs/arm64-v8a/libnoteswhisper.so
           test -f TMessagesProj_App/src/main/assets/whisper/ggml-large-v3-q8_0.bin
           test $(stat -c%s TMessagesProj_App/src/main/assets/whisper/ggml-large-v3-q8_0.bin) -ge 1550000000
 
-          echo "[v49][FAST_GATE] 2. Checking gradle.properties APP_PACKAGE..."
+          echo "[v50][FAST_GATE] 2. Checking gradle.properties APP_PACKAGE..."
           grep -n "^APP_PACKAGE=com.alexey.notesclient" gradle.properties
 
-          echo "[v49][FAST_GATE] 3. Checking AppName=Notes in strings.xml..."
+          echo "[v50][FAST_GATE] 3. Checking AppName=Notes in strings.xml..."
           grep -rn '<string name="AppName">Notes</string>' TMessagesProj/src/main/res/values/strings.xml TMessagesProj_App/src/main/res/values/strings.xml 2>/dev/null | head -n 5
 
-          echo "[v49][FAST_GATE] 4. Running fast manifest merge check (no C++/DEX compile)..."
+          echo "[v50][FAST_GATE] 4. Running fast manifest merge check (no C++/DEX compile)..."
           ./gradlew :TMessagesProj_App:processAfatReleaseMainManifest --no-daemon --stacktrace
           MANIFEST_OUT=$(find TMessagesProj_App/build/intermediates/merged_manifest -name "AndroidManifest.xml" | head -n 1)
           test -n "$MANIFEST_OUT"
           grep -q 'package="com.alexey.notesclient"' "$MANIFEST_OUT"
-          echo "[v49][FAST_GATE] PASSED! Proceeding to full build..."
+          echo "[v50][FAST_GATE] PASSED! Proceeding to full build..."
 
       - name: Build arm64 Release APK (Native Gradle Pipeline)
         env:
@@ -1419,9 +1400,9 @@ jobs:
           echo "Found APK: $APK_PATH"
           test -n "$APK_PATH"
           APK_SIZE=$(stat -c%s "$APK_PATH")
-          echo "[v49][VERIFY_APK] Final APK size: $APK_SIZE bytes"
+          echo "[v50][VERIFY_APK] Final APK size: $APK_SIZE bytes"
           if [ "$APK_SIZE" -lt 1600000000 ]; then
-            echo "[v49][FATAL] Final APK size ($APK_SIZE bytes) is too small — model was not packaged into APK!"
+            echo "[v50][FATAL] Final APK size ($APK_SIZE bytes) is too small — model was not packaged into APK!"
             unzip -l "$APK_PATH" | grep -E "whisper|noteswhisper" || true
             exit 1
           fi
@@ -1429,10 +1410,10 @@ jobs:
           BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
           "$BUILD_TOOLS_DIR/aapt2" dump badging "$APK_PATH" | head -n 25 || true
           "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$APK_PATH"
-          echo "[v49][SUCCESS] Full-model APK verified (>1.6 GB) and ready for upload!"
+          echo "[v50][SUCCESS] Full-model APK verified (>1.6 GB) and ready for upload!"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: NotesClient-arm64-v49
+          name: NotesClient-arm64-v50
           path: TMessagesProj_App/build/outputs/apk/**/*.apk
