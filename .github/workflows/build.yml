@@ -1,4 +1,4 @@
-name: Build Custom Stealth Client APK v53
+name: Build Custom Stealth Client APK v54
 
 on:
   workflow_dispatch:
@@ -51,7 +51,7 @@ jobs:
           if [ -n "$KEYSTORE_B64" ]; then
             echo "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$KS_PATH" || true
             if keytool -list -keystore "$KS_PATH" -storepass "$STORE_PASS" -alias "$KEY_ALIAS" >/dev/null 2>&1; then
-              echo "[v53][KEYSTORE] Decoded keystore verified successfully for alias '$KEY_ALIAS'."
+              echo "[v54][KEYSTORE] Decoded keystore verified successfully for alias '$KEY_ALIAS'."
               VALID_KS=1
             else
               DETECTED_ALIAS=$(keytool -list -keystore "$KS_PATH" -storepass "$STORE_PASS" 2>/dev/null | grep -E "PrivateKeyEntry|keyEntry" | head -n 1 | cut -d',' -f1 | tr -d '[:space:]')
@@ -81,11 +81,11 @@ jobs:
           echo "EFFECTIVE_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
           echo "EFFECTIVE_KEY_PASS=$KEY_PASS" >> "$GITHUB_ENV"
 
-      - name: Build Native Offline Whisper JNI Engine (arm64-v8a)
+      - name: Build Native Offline Whisper JNI Engine (arm64-v8a, SD 8 Gen 3 DOTPROD+FP16+I8MM)
         run: |
           set -e
           mkdir -p build_logs
-          echo "[v53][WHISPER_NATIVE] Fetching whisper.cpp and building libnoteswhisper.so for arm64-v8a (SD 8 Gen 3 optimized, Beam Search)..." | tee build_logs/native_build.log
+          echo "[v54][WHISPER_NATIVE] Fetching whisper.cpp and building libnoteswhisper.so for arm64-v8a (SD 8 Gen 3 optimized, Beam Search)..." | tee build_logs/native_build.log
           NDK_DIR=$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -n 1)
           if [ -z "$NDK_DIR" ]; then
             yes | "$ANDROID_HOME"/cmdline-tools/latest/bin/sdkmanager --install "ndk;26.1.10909125" || true
@@ -239,6 +239,10 @@ jobs:
           set(GGML_VULKAN OFF CACHE BOOL "" FORCE)
           set(GGML_OPENCL OFF CACHE BOOL "" FORCE)
           set(GGML_BLAS OFF CACHE BOOL "" FORCE)
+          set(GGML_CCACHE OFF CACHE BOOL "" FORCE)
+
+          # Force ARMv8.2+ features for Snapdragon 8 Gen 3 across ggml & whisper
+          add_compile_options(-O3 -march=armv8.2-a+dotprod+fp16+i8mm)
 
           add_subdirectory(/tmp/whisper_build whisper_build_out)
 
@@ -259,7 +263,9 @@ jobs:
             -DCMAKE_TOOLCHAIN_FILE="$NDK_DIR/build/cmake/android.toolchain.cmake" \
             -DANDROID_ABI=arm64-v8a \
             -DANDROID_PLATFORM=android-24 \
-            -DCMAKE_BUILD_TYPE=Release 2>&1 | tee -a build_logs/native_build.log
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_FLAGS="-march=armv8.2-a+dotprod+fp16+i8mm" \
+            -DCMAKE_CXX_FLAGS="-march=armv8.2-a+dotprod+fp16+i8mm" 2>&1 | tee -a build_logs/native_build.log
 
           cmake --build /tmp/whisper_jni/build -j$(nproc) 2>&1 | tee -a build_logs/native_build.log
 
@@ -268,15 +274,17 @@ jobs:
           cp /tmp/whisper_jni/build/libnoteswhisper.so TMessagesProj_App/src/main/jniLibs/arm64-v8a/
           ls -lh TMessagesProj/src/main/jniLibs/arm64-v8a/libnoteswhisper.so | tee -a build_logs/native_build.log
 
-      - name: Safe Patch & Total Removal of Stock 33MB Neural Model v53 (With Full Logs)
+      - name: Safe Patch & Total Removal of Stock 33MB Neural Model v54 (With Full Logs & Version Bump)
         env:
           RAW_API_ID: ${{ secrets.TG_API_ID }}
           RAW_API_HASH: ${{ secrets.TG_API_HASH }}
           NEW_PKG: "com.alexey.notesclient"
           NEW_NAME: "Notes"
+          NEW_VERSION_CODE: "74080"
+          NEW_VERSION_NAME: "13.4.4-v54"
         run: |
           mkdir -p build_logs
-          python3 - << 'EOF' 2>&1 | tee build_logs/patch_v53.log
+          python3 - << 'EOF' 2>&1 | tee build_logs/patch_v54.log
           import os, re, glob, json, copy, sys
 
           log_dir = "build_logs"
@@ -284,7 +292,7 @@ jobs:
           found_classes_log = open(os.path.join(log_dir, "found_speech_classes.txt"), "w", encoding="utf-8")
 
           def diag(tag, msg):
-              print(f"[v53][{tag}] {msg}", flush=True)
+              print(f"[v54][{tag}] {msg}", flush=True)
 
           def inject_at_method_start(src, method_pattern, snippet, marker):
               if marker in src:
@@ -329,6 +337,8 @@ jobs:
           api_hash = os.environ.get("RAW_API_HASH", "").strip() or "b18441a1ff607e10a989891a5462e627"
           new_pkg = os.environ.get("NEW_PKG", "com.alexey.notesclient").strip()
           new_name = os.environ.get("NEW_NAME", "Notes").strip()
+          new_ver_code = os.environ.get("NEW_VERSION_CODE", "74080").strip()
+          new_ver_name = os.environ.get("NEW_VERSION_NAME", "13.4.4-v54").strip()
 
           # 0. Maven Central Mirror
           mirror_snippet = 'maven { url "https://maven-central.storage-download.googleapis.com/maven2" }\n        mavenCentral()'
@@ -357,15 +367,17 @@ jobs:
                   f.write(bv)
               diag("BUILDVARS", f"Updated APP_ID/APP_HASH in {bv_path}")
 
-          # 2. Clean Gradle applicationId in gradle.properties
+          # 2. Clean Gradle applicationId & version bump in gradle.properties
           gp_path = "gradle.properties"
           if os.path.exists(gp_path):
               with open(gp_path, "r", encoding="utf-8") as f:
                   gp = f.read()
               gp_new = re.sub(r'^APP_PACKAGE\s*=.*$', f'APP_PACKAGE={new_pkg}', gp, flags=re.MULTILINE)
+              gp_new = re.sub(r'^APP_VERSION_CODE\s*=.*$', f'APP_VERSION_CODE={new_ver_code}', gp_new, flags=re.MULTILINE)
+              gp_new = re.sub(r'^APP_VERSION_NAME\s*=.*$', f'APP_VERSION_NAME={new_ver_name}', gp_new, flags=re.MULTILINE)
               with open(gp_path, "w", encoding="utf-8") as f:
                   f.write(gp_new)
-              diag("GRADLE_PROPS", f"Set APP_PACKAGE={new_pkg} in gradle.properties")
+              diag("GRADLE_PROPS", f"Set APP_PACKAGE={new_pkg}, APP_VERSION_CODE={new_ver_code}, APP_VERSION_NAME={new_ver_name}")
 
           # 3. Clone client entry in google-services.json
           for gs_path in glob.glob("**/google-services.json", recursive=True):
@@ -394,16 +406,18 @@ jobs:
               except Exception as e:
                   diag("GOOGLE_SERVICES_WARN", f"{gs_path}: {e}")
 
-          # 4. Signing (v1+v2+v3 enabled), no-compress for .bin model & applicationId block in TMessagesProj_App/build.gradle
+          # 4. Signing (v1+v2+v3 enabled), versionCode/versionName bump, no-compress for .bin & applicationId block
           app_gradle = "TMessagesProj_App/build.gradle"
           if os.path.exists(app_gradle):
               with open(app_gradle, "r", encoding="utf-8") as f:
                   ag = f.read()
               clean_gradle_hook = f"""
-          // NOTES_CLEAN_PKG_V53
+          // NOTES_CLEAN_PKG_V54
           android {{
               defaultConfig {{
                   applicationId "{new_pkg}"
+                  versionCode {new_ver_code}
+                  versionName "{new_ver_name}"
                   ndk {{
                       abiFilters "arm64-v8a"
                   }}
@@ -418,6 +432,8 @@ jobs:
                   if (flavor.hasProperty("applicationIdSuffix")) {{
                       flavor.applicationIdSuffix = null
                   }}
+                  flavor.versionCode = {new_ver_code}
+                  flavor.versionName = "{new_ver_name}"
               }}
               signingConfigs {{
                   def relCfg = findByName("release") ?: create("release")
@@ -436,10 +452,10 @@ jobs:
               }}
           }}
           """
-              if "NOTES_CLEAN_PKG_V53" not in ag:
+              if "NOTES_CLEAN_PKG_V54" not in ag:
                   with open(app_gradle, "w", encoding="utf-8") as f:
                       f.write(ag + "\n" + clean_gradle_hook)
-                  diag("APP_GRADLE", f"Appended clean signing (v1+v2+v3), noCompress bin & applicationId block to {app_gradle}")
+                  diag("APP_GRADLE", f"Appended signing (v1+v2+v3), versionCode={new_ver_code}, noCompress bin & applicationId to {app_gradle}")
 
           # 5. Rename AppName in strings.xml
           renamed_strings = 0
@@ -458,7 +474,7 @@ jobs:
                   renamed_strings += 1
           diag("APP_NAME", f"Renamed AppName to '{new_name}' in {renamed_strings} strings.xml files")
 
-          # 6. LocalWhisperHelper.java (v53: detailed step-by-step logging + full ggml-large-v3-q8_0.bin)
+          # 6. LocalWhisperHelper.java (v54: detailed step-by-step logging + full ggml-large-v3-q8_0.bin)
           h_dir = "TMessagesProj/src/main/java/org/telegram/messenger"
           os.makedirs(h_dir, exist_ok=True)
           whisper_helper_code = """package org.telegram.messenger;
@@ -503,7 +519,7 @@ jobs:
               private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor(new ThreadFactory() {
                   @Override
                   public Thread newThread(Runnable r) {
-                      Thread t = new Thread(r, "NotesWhisperWorkerV53");
+                      Thread t = new Thread(r, "NotesWhisperWorkerV54");
                       t.setPriority(Thread.NORM_PRIORITY - 1);
                       return t;
                   }
@@ -542,7 +558,7 @@ jobs:
                   try {
                       System.loadLibrary("noteswhisper");
                       nativeLibLoaded = true;
-                      Log.i(TAG, "Loaded native library libnoteswhisper.so (v53 large-v3-q8_0)");
+                      Log.i(TAG, "Loaded native library libnoteswhisper.so (v54 large-v3-q8_0)");
                   } catch (Throwable t) {
                       Log.e(TAG, "Failed to load libnoteswhisper.so", t);
                       FileLog.e(t);
@@ -1072,7 +1088,7 @@ jobs:
           """
           with open(f"{h_dir}/LocalWhisperHelper.java", "w", encoding="utf-8") as f:
               f.write(whisper_helper_code)
-          diag("WHISPER_JAVA", f"Wrote {h_dir}/LocalWhisperHelper.java (v53 NOTES_WHISPER_ONLY)")
+          diag("WHISPER_JAVA", f"Wrote {h_dir}/LocalWhisperHelper.java (v54 NOTES_WHISPER_ONLY)")
 
           # 6b. Trigger background pre-extraction at app startup in ApplicationLoader.java
           for al_path in glob.glob("TMessagesProj/src/main/java/**/ApplicationLoader.java", recursive=True):
@@ -1121,13 +1137,13 @@ jobs:
 
               tb, c_can = inject_at_all_methods_start(
                   tb,
-                  r'public\s+static\s+boolean\s+(?:canTranscribe|isAvailable|isTranscribeAvailable)\s*\([^)]*\)',
+                  r'(?:public|private|protected)?\s*(?:static\s+)?boolean\s+(?:canTranscribe|isAvailable|isTranscribeAvailable)\s*\([^)]*\)',
                   lambda sig, mk: f"        // {mk}\n        if (true) return true;",
                   "NOTES_CAN_TRANSCRIBE"
               )
               tb, c_show = inject_at_all_methods_start(
                   tb,
-                  r'public\s+(?:static\s+)?boolean\s+(?:showTranscribe|canShow|shouldShow)\s*\([^)]*\)',
+                  r'(?:public|private|protected)?\s*(?:static\s+)?boolean\s+(?:showTranscribe|canShow|shouldShow)\s*\([^)]*\)',
                   lambda sig, mk: f"        // {mk}\n        if (true) return true;",
                   "NOTES_SHOW_TRANSCRIBE"
               )
@@ -1198,7 +1214,7 @@ jobs:
               )
               cmc, c_cmc_tr = inject_at_all_methods_start(
                   cmc,
-                  r'(?:public|private|protected)\s+void\s+(?:didPressTranscribeButton|onTranscribePressed|transcribeMessage|startTranscribe)\s*\([^)]*\)',
+                  r'(?:public|private|protected)\s+(?:final\s+)?void\s+(?:didPressTranscribeButton|onTranscribePressed|transcribeMessage|startTranscribe)\s*\([^)]*\)',
                   lambda sig, mk: (
                       f"        // {mk}\n"
                       f"        try {{\n"
@@ -1233,7 +1249,7 @@ jobs:
                   )
               mc, c_mc_tr = inject_at_all_methods_start(
                   mc,
-                  r'(?:public|private|protected)\s+void\s+[a-zA-Z0-9_]*[tT]ranscribe[a-zA-Z0-9_]*\s*\([^)]*MessageObject\s+[a-zA-Z0-9_]+[^)]*\)',
+                  r'(?:public|private|protected)\s+(?:final\s+)?void\s+[a-zA-Z0-9_]*[tT]ranscribe[a-zA-Z0-9_]*\s*\([^)]*MessageObject\s+[a-zA-Z0-9_]+[^)]*\)',
                   build_mc_hook,
                   "NOTES_MC_TRANSCRIBE"
               )
@@ -1274,16 +1290,21 @@ jobs:
 
               jsrc, c_mo = inject_at_all_methods_start(
                   jsrc,
-                  r'(?:public|private|protected)\s+(?:static\s+)?(?:void|boolean)\s+[a-zA-Z0-9_]*(?:[tT]ranscribe|[sS]peech|[rR]ecogniz|[wW]hisper)[a-zA-Z0-9_]*\s*\([^)]*MessageObject\s+[a-zA-Z0-9_]+[^)]*\)',
+                  r'(?:public|private|protected)?\s*(?:static\s+)?(?:final\s+)?(?:synchronized\s+)?(?:void|boolean)\s+[a-zA-Z0-9_]*(?:[tT]ranscribe|[sS]peech|[rR]ecogniz|[wW]hisper)[a-zA-Z0-9_]*\s*\([^)]*MessageObject\s+[a-zA-Z0-9_]+[^)]*\)',
                   build_mo_hook,
                   "NOTES_GLOBAL_MO_HOOK"
               )
               stock_hooked += c_mo
 
               if is_speech_or_transcribe_class:
+                  # Log declared methods for visibility in patch_v54.log
+                  methods = re.findall(r'(?:public|private|protected)?\s*(?:static\s+)?(?:void|boolean|String|File)\s+([a-zA-Z0-9_]+)\s*\([^)]*\)', jsrc)
+                  if methods:
+                      diag("SPEECH_METHODS", f"{base_name}: {', '.join(sorted(set(methods))[:25])}")
+
                   jsrc, c_bool = inject_at_all_methods_start(
                       jsrc,
-                      r'(?:public|private|protected)\s+(?:static\s+)?boolean\s+(?:is[A-Z][a-zA-Z0-9_]*(?:Downloaded|Ready|Available|Installed|Enabled|Supported)|has[A-Z][a-zA-Z0-9_]*Model|can[A-Z][a-zA-Z0-9_]*(?:Transcribe|Recognize))\s*\([^)]*\)',
+                      r'(?:public|private|protected)?\s*(?:static\s+)?(?:synchronized\s+)?boolean\s+(?:is[A-Z][a-zA-Z0-9_]*(?:Downloaded|Ready|Available|Installed|Enabled|Supported|Model[a-zA-Z0-9_]*)|has[A-Z][a-zA-Z0-9_]*Model|can[A-Z][a-zA-Z0-9_]*(?:Transcribe|Recognize))\s*\([^)]*\)',
                       lambda sig, mk: f"        // {mk}\n        android.util.Log.d(\"NOTES_WHISPER_ONLY\", \"{mk} force true in {base_name}\");\n        if (true) return true;",
                       "NOTES_SPEECH_FORCE_READY"
                   )
@@ -1291,7 +1312,7 @@ jobs:
 
                   jsrc, c_need = inject_at_all_methods_start(
                       jsrc,
-                      r'(?:public|private|protected)\s+(?:static\s+)?boolean\s+(?:need[A-Z][a-zA-Z0-9_]*|should[A-Z][a-zA-Z0-9_]*Download[a-zA-Z0-9_]*|isDownloading[a-zA-Z0-9_]*|show[A-Z][a-zA-Z0-9_]*Download[a-zA-Z0-9_]*)\s*\([^)]*\)',
+                      r'(?:public|private|protected)?\s*(?:static\s+)?(?:synchronized\s+)?boolean\s+(?:need[A-Z][a-zA-Z0-9_]*|should[A-Z][a-zA-Z0-9_]*Download[a-zA-Z0-9_]*|isDownloading[a-zA-Z0-9_]*|show[A-Z][a-zA-Z0-9_]*Download[a-zA-Z0-9_]*)\s*\([^)]*\)',
                       lambda sig, mk: f"        // {mk}\n        android.util.Log.d(\"NOTES_WHISPER_ONLY\", \"{mk} force false in {base_name}\");\n        if (true) return false;",
                       "NOTES_SPEECH_NO_NEED_DL"
                   )
@@ -1299,7 +1320,7 @@ jobs:
 
                   jsrc, c_dl = inject_at_all_methods_start(
                       jsrc,
-                      r'(?:public|private|protected)\s+(?:static\s+)?void\s+(?:download|load|fetch|install|init|prepare|showDownload|promptDownload|startDownload|requestDownload|showModelDownload|checkDownload|ensureModel)[a-zA-Z0-9_]*\s*\([^)]*\)',
+                      r'(?:public|private|protected)?\s*(?:static\s+)?(?:synchronized\s+)?void\s+(?:download|load|fetch|install|init|prepare|showDownload|promptDownload|startDownload|requestDownload|showModelDownload|checkDownload|ensureModel)[a-zA-Z0-9_]*\s*\([^)]*\)',
                       lambda sig, mk: (
                           f"        // {mk}\n"
                           f"        android.util.Log.i(\"NOTES_WHISPER_ONLY\", \"{mk} KILLED stock 33MB download/init in {base_name}\");\n"
@@ -1316,7 +1337,7 @@ jobs:
                   diag("PATCHED_FILE", f"{j_path} updated")
 
           found_classes_log.close()
-          diag("HOOK_SUMMARY", f"v53 hooks: tb={tb_patched}, cmc={cmc_total}, mc={mc_total}, globalMo={stock_hooked}, boolBypass={model_check_bypassed}, dlBlocked={dl_blocked}")
+          diag("HOOK_SUMMARY", f"v54 hooks: tb={tb_patched}, cmc={cmc_total}, mc={mc_total}, globalMo={stock_hooked}, boolBypass={model_check_bypassed}, dlBlocked={dl_blocked}")
           EOF
 
       - name: Download & Strictly Verify Full Large-v3-q8_0 Model (>1.55 GB + GGML Header)
@@ -1333,31 +1354,31 @@ jobs:
 
           DOWNLOADED=0
           for MODEL_URL in "${MODEL_URLS[@]}"; do
-            echo "[v53][WHISPER_MODEL] Trying mirror: $MODEL_URL"
+            echo "[v54][WHISPER_MODEL] Trying mirror: $MODEL_URL"
             rm -f "$TMP_MODEL"
             if curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 -o "$TMP_MODEL" "$MODEL_URL"; then
               ACTUAL_SIZE=$(stat -c%s "$TMP_MODEL" 2>/dev/null || wc -c < "$TMP_MODEL")
-              echo "[v53][WHISPER_MODEL] Downloaded file size: $ACTUAL_SIZE bytes"
+              echo "[v54][WHISPER_MODEL] Downloaded file size: $ACTUAL_SIZE bytes"
               if [ "$ACTUAL_SIZE" -ge 1550000000 ]; then
                 MAGIC=$(python3 -c 'import sys; d=open(sys.argv[1],"rb").read(4); print(d[::-1].decode("ascii", errors="ignore"))' "$TMP_MODEL")
-                echo "[v53][WHISPER_MODEL] Detected GGML magic: '$MAGIC'"
+                echo "[v54][WHISPER_MODEL] Detected GGML magic: '$MAGIC'"
                 if [ "$MAGIC" = "ggml" ]; then
                   DOWNLOADED=1
-                  echo "[v53][WHISPER_MODEL] Verified valid 1.66 GB ggml-large-v3-q8_0.bin from $MODEL_URL"
+                  echo "[v54][WHISPER_MODEL] Verified valid 1.66 GB ggml-large-v3-q8_0.bin from $MODEL_URL"
                   break
                 else
-                  echo "[v53][WARN] Invalid magic '$MAGIC' from $MODEL_URL, trying next mirror..."
+                  echo "[v54][WARN] Invalid magic '$MAGIC' from $MODEL_URL, trying next mirror..."
                 fi
               else
-                echo "[v53][WARN] File too small ($ACTUAL_SIZE bytes) from $MODEL_URL, trying next mirror..."
+                echo "[v54][WARN] File too small ($ACTUAL_SIZE bytes) from $MODEL_URL, trying next mirror..."
               fi
             else
-              echo "[v53][WARN] curl failed for $MODEL_URL, trying next mirror..."
+              echo "[v54][WARN] curl failed for $MODEL_URL, trying next mirror..."
             fi
           done
 
           if [ "$DOWNLOADED" -ne 1 ]; then
-            echo "[v53][FATAL] Failed to download a valid ggml-large-v3-q8_0.bin (>1.55 GB) from all mirrors!"
+            echo "[v54][FATAL] Failed to download a valid ggml-large-v3-q8_0.bin (>1.55 GB) from all mirrors!"
             exit 1
           fi
 
@@ -1375,23 +1396,23 @@ jobs:
       - name: Fast Pre-Build Checks (15s Gate Before Full Compilation)
         run: |
           set -e
-          echo "[v53][FAST_GATE] 1. Checking libnoteswhisper.so & Full Large-v3-q8_0 model asset (>1.55 GB)..."
+          echo "[v54][FAST_GATE] 1. Checking libnoteswhisper.so & Full Large-v3-q8_0 model asset (>1.55 GB)..."
           test -f TMessagesProj/src/main/jniLibs/arm64-v8a/libnoteswhisper.so
           test -f TMessagesProj_App/src/main/assets/whisper/ggml-large-v3-q8_0.bin
           test $(stat -c%s TMessagesProj_App/src/main/assets/whisper/ggml-large-v3-q8_0.bin) -ge 1550000000
 
-          echo "[v53][FAST_GATE] 2. Checking gradle.properties APP_PACKAGE..."
+          echo "[v54][FAST_GATE] 2. Checking gradle.properties APP_PACKAGE..."
           grep -n "^APP_PACKAGE=com.alexey.notesclient" gradle.properties
 
-          echo "[v53][FAST_GATE] 3. Checking AppName=Notes in strings.xml..."
+          echo "[v54][FAST_GATE] 3. Checking AppName=Notes in strings.xml..."
           grep -rn '<string name="AppName">Notes</string>' TMessagesProj/src/main/res/values/strings.xml TMessagesProj_App/src/main/res/values/strings.xml 2>/dev/null | head -n 5
 
-          echo "[v53][FAST_GATE] 4. Running fast manifest merge check (no C++/DEX compile)..."
+          echo "[v54][FAST_GATE] 4. Running fast manifest merge check (no C++/DEX compile)..."
           ./gradlew :TMessagesProj_App:processAfatReleaseMainManifest --no-daemon --stacktrace
           MANIFEST_OUT=$(find TMessagesProj_App/build/intermediates/merged_manifest -name "AndroidManifest.xml" | head -n 1)
           test -n "$MANIFEST_OUT"
           grep -q 'package="com.alexey.notesclient"' "$MANIFEST_OUT"
-          echo "[v53][FAST_GATE] PASSED! Proceeding to full build..."
+          echo "[v54][FAST_GATE] PASSED! Proceeding to full build..."
 
       - name: Build arm64 Release APK (Native Gradle Pipeline)
         env:
@@ -1413,9 +1434,9 @@ jobs:
           echo "Found APK: $APK_PATH" | tee build_logs/apk_verify.log
           test -n "$APK_PATH"
           APK_SIZE=$(stat -c%s "$APK_PATH")
-          echo "[v53][VERIFY_APK] Final APK size: $APK_SIZE bytes" | tee -a build_logs/apk_verify.log
+          echo "[v54][VERIFY_APK] Final APK size: $APK_SIZE bytes" | tee -a build_logs/apk_verify.log
           if [ "$APK_SIZE" -lt 1600000000 ]; then
-            echo "[v53][FATAL] Final APK size ($APK_SIZE bytes) is too small — model was not packaged into APK!" | tee -a build_logs/apk_verify.log
+            echo "[v54][FATAL] Final APK size ($APK_SIZE bytes) is too small — model was not packaged into APK!" | tee -a build_logs/apk_verify.log
             unzip -l "$APK_PATH" | grep -E "whisper|noteswhisper" | tee -a build_logs/apk_verify.log || true
             exit 1
           fi
@@ -1423,17 +1444,17 @@ jobs:
           BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
           "$BUILD_TOOLS_DIR/aapt2" dump badging "$APK_PATH" | head -n 25 | tee -a build_logs/apk_verify.log || true
           "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$APK_PATH" | tee -a build_logs/apk_verify.log
-          echo "[v53][SUCCESS] Full-model APK verified (>1.6 GB) and ready for upload!" | tee -a build_logs/apk_verify.log
+          echo "[v54][SUCCESS] Full-model APK verified (>1.6 GB) and ready for upload!" | tee -a build_logs/apk_verify.log
 
       - name: Upload Build Logs Artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: NotesClient-logs-v53
+          name: NotesClient-logs-v54
           path: build_logs/**
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: NotesClient-arm64-v53
+          name: NotesClient-arm64-v54
           path: TMessagesProj_App/build/outputs/apk/**/*.apk
